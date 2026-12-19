@@ -1,18 +1,31 @@
 import { PostModel } from "../models/Post";
-import { ArticleModel } from "../models/Article";
 import { UserModel } from "../models/User";
 import { AppError } from "../utils/AppError";
+import { ContentVisibility } from "../types/content";
 import { getPagination, paginationMeta } from "../utils/pagination";
 import { attachViewerStateToContentList } from "./content.service";
+import {
+  enrichPostsWithSources,
+  validateAndPreparePostSources,
+  type PostSourceInput
+} from "./postSources.service";
+import { buildVisibilityFilter } from "./contentAccess.service";
 import { normalizeTags, upsertTags } from "./tag.service";
 import type { Request } from "express";
 
 export const postService = {
   async create(authorId: string, input: Record<string, unknown>) {
     const tags = normalizeTags(input.tags as string[] | undefined);
+    const sources = await validateAndPreparePostSources(input.sources as PostSourceInput[] | undefined);
+
     const post = await PostModel.create({
-      ...input,
+      title: input.title,
+      visibility: input.visibility ?? ContentVisibility.PUBLIC,
+      type: input.type,
+      body: input.body,
+      media: input.media,
       tags,
+      ...(sources?.length ? { sources } : {}),
       author: authorId
     });
 
@@ -26,7 +39,9 @@ export const postService = {
       upsertTags(tags)
     ]);
 
-    return post.populate("author", "name username avatar");
+    const populated = await post.populate("author", "name username avatar");
+    const [enriched] = await enrichPostsWithSources([populated.toObject()]);
+    return enriched;
   },
 
   async list(req: Request, currentUserId?: string) {
@@ -40,28 +55,39 @@ export const postService = {
       if (!author) return { items: [], meta: paginationMeta(page, limit, 0) };
       filter.author = author._id;
     }
+        const visibilityFilter = await buildVisibilityFilter(currentUserId);
+    const queryFilter: Record<string, unknown> = {
+      $and: [filter, visibilityFilter]
+    };
 
     const [rawItems, total] = await Promise.all([
-      PostModel.find(filter)
+      PostModel.find(queryFilter)
         .sort({ createdAt: -1, _id: -1 })
         .skip(skip)
         .limit(limit)
         .populate("author", "name username avatar bio")
         .lean(),
-      PostModel.countDocuments(filter)
+      PostModel.countDocuments(queryFilter)
     ]);
 
-    const items = await attachViewerStateToContentList("post", rawItems, currentUserId);
+    const withSources = await enrichPostsWithSources(rawItems);
+    const items = await attachViewerStateToContentList("post", withSources, currentUserId);
     return { items, meta: paginationMeta(page, limit, total) };
   },
+    async getById(postId: string, currentUserId?: string) {
+    const visibilityFilter = await buildVisibilityFilter(currentUserId);
 
-  async getById(postId: string, currentUserId?: string) {
-    const post = await PostModel.findOne({ _id: postId, deletedAt: { $exists: false } })
+    const post = await PostModel.findOne({
+      _id: postId,
+      deletedAt: { $exists: false },
+      ...visibilityFilter
+    })
       .populate("author", "name username avatar bio")
-      .lean();
+    .lean();
 
     if (!post) throw new AppError("Post not found", 404);
-    const [enriched] = await attachViewerStateToContentList("post", [post], currentUserId);
+    const [withSources] = await enrichPostsWithSources([post]);
+    const [enriched] = await attachViewerStateToContentList("post", [withSources], currentUserId);
     return enriched;
   },
 
@@ -70,14 +96,26 @@ export const postService = {
     if (!existing) throw new AppError("Post not found", 404);
     if (String(existing.author) !== authorId) throw new AppError("You can only update your own post", 403);
 
-    if (input.tags) input.tags = normalizeTags(input.tags as string[]);
+    const preparedUpdate: Record<string, unknown> = {};
+    if (input.title !== undefined) preparedUpdate.title = input.title;
+    if(input.visibility !== undefined) preparedUpdate.visibility = input.visibility;
+    if (input.type !== undefined) preparedUpdate.type = input.type;
+    if (input.body !== undefined) preparedUpdate.body = input.body;
+    if (input.media !== undefined) preparedUpdate.media = input.media;
+    if (input.tags !== undefined) preparedUpdate.tags = normalizeTags(input.tags as string[]);
 
-    Object.assign(existing, input);
+    if (input.sources !== undefined) {
+      preparedUpdate.sources = await validateAndPreparePostSources(input.sources as PostSourceInput[]);
+    }
+
+    Object.assign(existing, preparedUpdate);
     await existing.save();
 
-    if (input.tags) await upsertTags(input.tags as string[]);
+    if (preparedUpdate.tags) await upsertTags(preparedUpdate.tags as string[]);
 
-    return existing.populate("author", "name username avatar");
+    const populated = await existing.populate("author", "name username avatar");
+    const [enriched] = await enrichPostsWithSources([populated.toObject()]);
+    return enriched;
   },
 
   async remove(postId: string, authorId: string) {

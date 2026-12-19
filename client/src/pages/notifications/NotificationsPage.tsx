@@ -55,7 +55,7 @@ export default function NotificationsPage() {
   const rows = groupNotifications(notifications);
 
   return (
-    <div className="mx-auto max-w-3xl space-y-5">
+    <div className="app-fluid-page mx-auto w-full space-y-5">
       <section className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-sm font-medium uppercase tracking-[0.16em] text-accent-700 dark:text-accent-300">Notifications</p>

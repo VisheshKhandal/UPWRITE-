@@ -17,7 +17,7 @@ export default defineConfig({
       strategies: "generateSW",
       filename: "sw.js",
       manifestFilename: "manifest.webmanifest",
-      includeAssets: ["favicon-32x32.png", "favicon-16x16.png", "apple-touch-icon.png", "UPWRITE logo.png"],
+      includeAssets: ["favicon-32x32.png", "favicon-16x16.png", "apple-touch-icon.png", "UPWRITE logo.png", "upwrite-og.png"],
       manifest: {
         // Matches the `id` of the manifest previously shipped from /manifest.json, so
         // anyone who already installed the app keeps the same installation identity.

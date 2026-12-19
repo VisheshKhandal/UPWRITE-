@@ -8,12 +8,14 @@ import { PostModel } from "../models/Post";
 import { AppError } from "../utils/AppError";
 import { getPagination, paginationMeta } from "../utils/pagination";
 import { getContentOrThrow, getViewerInteractionSets, incrementEngagement } from "./content.service";
+import { buildVisibilityFilter } from "./contentAccess.service";
 import { notificationService } from "./notification.service";
+import { enrichPostsWithSources } from "./postSources.service";
 import type { Request } from "express";
 
 export const interactionService = {
   async toggleLike(userId: string, input: { contentType: ContentType; contentId: string }) {
-    const content = await getContentOrThrow(input.contentType, input.contentId);
+    const content = await getContentOrThrow(input.contentType, input.contentId, userId);
     const existing = await LikeModel.findOne({
       user: userId,
       contentType: input.contentType,
@@ -60,7 +62,7 @@ export const interactionService = {
   },
 
   async createComment(userId: string, input: { contentType: ContentType; contentId: string; body: string; parentComment?: string }) {
-    const content = await getContentOrThrow(input.contentType, input.contentId);
+    const content = await getContentOrThrow(input.contentType, input.contentId, userId);
 
     if (input.parentComment) {
       const parent = await CommentModel.findOne({
@@ -96,7 +98,8 @@ export const interactionService = {
     return comment.populate("author", "name username avatar");
   },
 
-  async listComments(req: Request) {
+  async listComments(req: Request, viewerId?: string) {
+    await getContentOrThrow(req.query.contentType as ContentType, String(req.query.contentId), viewerId);
     const { page, limit, skip } = getPagination(req);
     const filter = {
       contentType: req.query.contentType,
@@ -170,7 +173,7 @@ export const interactionService = {
     userId: string,
     input: { contentType: ContentType; contentId: string; collection?: string }
   ) {
-    await getContentOrThrow(input.contentType, input.contentId);
+    await getContentOrThrow(input.contentType, input.contentId, userId);
     const existing = await BookmarkModel.findOne({
       user: userId,
       contentType: input.contentType,
@@ -194,12 +197,13 @@ export const interactionService = {
     return { bookmarked: true };
   },
 
-  async save(userId: string, input: { contentType: ContentType; contentId: string; collection?: string }) {
-    await getContentOrThrow(input.contentType, input.contentId);
+  async save(userId: string, input: { contentType: ContentType; contentId: string; collection?: string | null }) {
+    await getContentOrThrow(input.contentType, input.contentId, userId);
 
-    if (input.collection) {
+    const nextCollectionId = input.collection ?? undefined;
+    if (nextCollectionId) {
       const collection = await CollectionModel.findOne({
-        _id: input.collection,
+        _id: nextCollectionId,
         owner: userId,
         deletedAt: { $exists: false }
       }).lean();
@@ -213,8 +217,23 @@ export const interactionService = {
     });
 
     if (existing) {
-      existing.collection = input.collection as never;
-      await existing.save();
+      const previousCollectionId = existing.collection ? String(existing.collection) : undefined;
+      if (previousCollectionId !== nextCollectionId) {
+        if (nextCollectionId) {
+          existing.set("collection", nextCollectionId);
+          await existing.save();
+          await CollectionModel.findByIdAndUpdate(nextCollectionId, { $inc: { itemsCount: 1 } });
+        } else {
+          existing.set("collection", undefined);
+          await existing.save();
+        }
+        if (previousCollectionId) {
+          await CollectionModel.updateOne(
+            { _id: previousCollectionId, itemsCount: { $gt: 0 } },
+            { $inc: { itemsCount: -1 } }
+          );
+        }
+      }
       return { bookmarked: true, bookmark: existing };
     }
 
@@ -222,10 +241,10 @@ export const interactionService = {
       user: userId,
       contentType: input.contentType,
       contentId: input.contentId,
-      collection: input.collection
+      ...(nextCollectionId ? { collection: nextCollectionId } : {})
     });
     await incrementEngagement(input.contentType, input.contentId, "bookmarksCount", 1);
-    if (input.collection) await CollectionModel.findByIdAndUpdate(input.collection, { $inc: { itemsCount: 1 } });
+    if (nextCollectionId) await CollectionModel.findByIdAndUpdate(nextCollectionId, { $inc: { itemsCount: 1 } });
 
     return { bookmarked: true, bookmark };
   },
@@ -243,10 +262,14 @@ export const interactionService = {
   },
 
   async listSaved(req: Request, userId: string) {
-    const { page, limit, skip } = getPagination(req);
+    const { page, limit, skip } = getPagination(req, 100);
     const collection = req.query.collection ? String(req.query.collection) : undefined;
     const filter: Record<string, unknown> = { user: userId };
-    if (collection) filter.collection = collection;
+    if (collection === "inbox") {
+      filter.$or = [{ collection: { $exists: false } }, { collection: null }];
+    } else if (collection) {
+      filter.collection = collection;
+    }
 
     const [bookmarks, total] = await Promise.all([
       BookmarkModel.find(filter)
@@ -261,17 +284,23 @@ export const interactionService = {
     const articleIds = bookmarks.filter((item) => item.contentType === ContentType.ARTICLE).map((item) => item.contentId);
     const postIds = bookmarks.filter((item) => item.contentType === ContentType.POST).map((item) => item.contentId);
     const allContentIds = [...articleIds.map(String), ...postIds.map(String)];
+    const visibilityFilter = await buildVisibilityFilter(userId);
     const [articles, posts, { likedKeys }] = await Promise.all([
-      ArticleModel.find({ _id: { $in: articleIds }, deletedAt: { $exists: false } })
+      ArticleModel.find({
+        $and: [{ _id: { $in: articleIds }, deletedAt: { $exists: false } }, visibilityFilter]
+      })
         .select("-content")
         .populate("author", "name username avatar bio")
         .lean(),
-      PostModel.find({ _id: { $in: postIds }, deletedAt: { $exists: false } })
+      PostModel.find({
+        $and: [{ _id: { $in: postIds }, deletedAt: { $exists: false } }, visibilityFilter]
+      })
         .populate("author", "name username avatar bio")
         .lean(),
       getViewerInteractionSets(userId, allContentIds)
     ]);
 
+    const postsWithSources = await enrichPostsWithSources(posts);
     const articleMap = new Map(
       articles.map((article) => [
         String(article._id),
@@ -279,7 +308,7 @@ export const interactionService = {
       ])
     );
     const postMap = new Map(
-      posts.map((post) => [
+      postsWithSources.map((post) => [
         String(post._id),
         { ...post, viewerLiked: likedKeys.has(`post:${String(post._id)}`), viewerSaved: true }
       ])
@@ -313,8 +342,11 @@ export const interactionService = {
     const bookmark = await BookmarkModel.findOne({ _id: bookmarkId, user: userId, collection: collectionId });
     if (!bookmark) throw new AppError("Saved item not found", 404);
 
-    bookmark.collection = undefined as never;
+    bookmark.set("collection", undefined);
     await bookmark.save();
-    await CollectionModel.findByIdAndUpdate(collectionId, { $inc: { itemsCount: -1 } });
+    await CollectionModel.updateOne(
+      { _id: collectionId, itemsCount: { $gt: 0 } },
+      { $inc: { itemsCount: -1 } }
+    );
   }
 };

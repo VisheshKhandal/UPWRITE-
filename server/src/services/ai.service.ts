@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { env } from "../config/env";
 import { AppError } from "../utils/AppError";
 import type { AiAction } from "../validations/ai.validation";
-
+import { AiUsageModel } from "../models/AiUsage";
 interface ArticleContext {
   id?: string;
   title: string;
@@ -21,9 +21,11 @@ interface AiRequest {
   targetLanguage?: string;
   allowFallback?: boolean;
 }
+type AiProvider = "openrouter" | "gemini" | "local-fallback";
 
 interface CacheEntry {
   response: string;
+  provider: AiProvider;
   expiresAt: number;
 }
 
@@ -86,10 +88,25 @@ const readGeminiText = (payload: unknown) => {
 };
 
 const readOpenRouterText = (payload: unknown) => {
-  const data = payload as { choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }> };
-  const content = data.choices?.[0]?.message?.content;
+  const data = payload as {
+    choices?: Array<{
+      finish_reason?: string;
+      message?: {
+        content?: string | Array<{ text?: string; content?: string }>;
+        refusal?: string;
+      };
+    }>;
+  };
+  const message = data.choices?.[0]?.message;
+  const content = message?.content;
   if (typeof content === "string") return content.trim();
-  return content?.map((part) => part.text ?? "").join("").trim() ?? "";
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === "string" ? part : part?.text ?? part?.content ?? ""))
+      .join("")
+      .trim();
+  }
+  return "";
 };
 
 const parseResetAt = (headers: Headers) => {
@@ -215,44 +232,186 @@ const buildLocalFallback = (request: AiRequest) => {
 const isRateLimitResponse = (status: number, body: string) =>
   status === 429 || body.toLowerCase().includes("quota") || body.toLowerCase().includes("rate limit");
 
-const callOpenRouter = async (request: AiRequest) => {
+export interface OpenRouterCompletionOptions {
+  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+  maxTokens?: number;
+  temperature?: number;
+  timeoutMs?: number;
+  excludeReasoning?: boolean;
+  maxAttempts?: number;
+}
+
+export const callOpenRouterMessages = async ({
+  messages,
+  maxTokens = 2800,
+  temperature = 0.25,
+  timeoutMs = 45_000,
+  excludeReasoning = true,
+  maxAttempts = 2
+}: OpenRouterCompletionOptions): Promise<{ text: string; model: string }> => {
   if (!env.OPENROUTER_API_KEY) {
     throw new AppError("OpenRouter is not configured on this server.", 503);
   }
 
-  const response = await fetch(OPENROUTER_ENDPOINT, {
+  let includeReasoningHint = excludeReasoning;
+  let lastError: AppError | null = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let response: Response;
+    try {
+      const payload: Record<string, unknown> = {
+        model: env.OPENROUTER_MODEL,
+        messages,
+        temperature,
+        top_p: 0.9,
+        max_tokens: maxTokens,
+        ...(includeReasoningHint ? { reasoning: { effort: "minimal", exclude: true } } : {})
+      };
+
+      response = await fetch(OPENROUTER_ENDPOINT, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
+          "HTTP-Referer": env.CLIENT_ORIGIN,
+          "X-Title": "Upwrite"
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+    } catch (error) {
+      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+        lastError = new AppError(
+          "AI provider timed out while processing your request. Please try again.",
+          504
+        );
+      } else {
+        lastError = new AppError("Could not reach the AI provider right now. Please try again.", 502);
+      }
+      if (attempt < maxAttempts) continue;
+      throw lastError;
+    }
+
+    if (!response.ok) {
+      const body = await response.text();
+      if (isRateLimitResponse(response.status, body)) {
+        throw new AppError(
+          "OpenRouter free AI quota has been reached.",
+          429,
+          buildRateLimitDetails("openrouter", response, body)
+        );
+      }
+
+      if (
+        response.status === 400 &&
+        includeReasoningHint &&
+        body.toLowerCase().includes("reasoning") &&
+        attempt < maxAttempts
+      ) {
+        includeReasoningHint = false;
+        continue;
+      }
+
+      lastError = new AppError(
+        "OpenRouter AI response failed. Please try again in a moment.",
+        response.status >= 500 ? 502 : 400
+      );
+      if (response.status >= 500 && attempt < maxAttempts) continue;
+      throw lastError;
+    }
+
+    const json = (await response.json()) as {
+      model?: string;
+      choices?: Array<{ finish_reason?: string }>;
+    };
+    const text = readOpenRouterText(json);
+    if (text) {
+      return { text, model: json.model || env.OPENROUTER_MODEL };
+    }
+
+    console.warn(
+      "[OpenRouter] Empty message content returned",
+      JSON.stringify({
+        attempt,
+        model: json?.model ?? env.OPENROUTER_MODEL,
+        finishReason: json?.choices?.[0]?.finish_reason ?? null
+      })
+    );
+    lastError = new AppError("OpenRouter returned an empty response. Please try again.", 502);
+  }
+
+  throw lastError ?? new AppError("OpenRouter returned an empty response. Please try again.", 502);
+};
+
+const callOpenRouter = async (request: AiRequest) => {
+  const { text } = await callOpenRouterMessages({
+    messages: [{ role: "user", content: buildPrompt(request) }],
+    temperature: 0.35,
+    maxTokens:
+      request.action === "learning-mode" ||
+      request.action === "generate-flashcards" ||
+      request.action === "generate-notes"
+        ? 1600
+        : 900
+  });
+  return text;
+};
+
+export const callGeminiMessages = async ({
+  messages,
+  maxTokens = 2800,
+  temperature = 0.25,
+  timeoutMs = 38_000
+}: {
+  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+  maxTokens?: number;
+  temperature?: number;
+  timeoutMs?: number;
+}): Promise<{ text: string; model: string }> => {
+  if (!env.GEMINI_API_KEY) {
+    throw new AppError("Gemini fallback is not configured on this server.", 503);
+  }
+
+  const systemInstruction = messages
+    .filter((m) => m.role === "system")
+    .map((m) => m.content)
+    .join("\n\n")
+    .trim();
+
+  const contents = messages
+    .filter((m) => m.role !== "system")
+    .map((m) => ({
+      role: m.role === "assistant" ? "model" : "user",
+      parts: [{ text: m.content }]
+    }));
+
+  const response = await fetch(`${GEMINI_ENDPOINT}?key=${encodeURIComponent(env.GEMINI_API_KEY)}`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
-      "HTTP-Referer": env.CLIENT_ORIGIN,
-      "X-Title": "Upwrite"
-    },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: env.OPENROUTER_MODEL,
-      messages: [
-        {
-          role: "user",
-          content: buildPrompt(request)
-        }
-      ],
-      temperature: 0.35,
-      top_p: 0.9,
-      max_tokens: request.action === "learning-mode" || request.action === "generate-flashcards" || request.action === "generate-notes" ? 1600 : 900
-    })
+      ...(systemInstruction ? { systemInstruction: { parts: [{ text: systemInstruction }] } } : {}),
+      contents,
+      generationConfig: {
+        temperature,
+        topP: 0.9,
+        maxOutputTokens: maxTokens,
+        responseMimeType: "application/json"
+      }
+    }),
+    signal: AbortSignal.timeout(timeoutMs)
   });
 
   if (!response.ok) {
     const body = await response.text();
     if (isRateLimitResponse(response.status, body)) {
-      throw new AppError("OpenRouter free AI quota has been reached.", 429, buildRateLimitDetails("openrouter", response, body));
+      throw new AppError("Gemini fallback quota has been reached.", 429, buildRateLimitDetails("gemini", response, body));
     }
-    throw new AppError("OpenRouter AI response failed. Please try again in a moment.", response.status >= 500 ? 502 : 400);
+    throw new AppError("Gemini AI response failed. Please try again in a moment.", response.status >= 500 ? 502 : 400);
   }
 
-  const text = readOpenRouterText(await response.json());
-  if (!text) throw new AppError("OpenRouter returned an empty response. Please try again.", 502);
-  return text;
+  const text = readGeminiText(await response.json());
+  if (!text) throw new AppError("Gemini returned an empty response. Please try again.", 502);
+  return { text, model: env.GEMINI_MODEL };
 };
 
 const callGemini = async (request: AiRequest) => {
@@ -286,36 +445,95 @@ const callGemini = async (request: AiRequest) => {
   return text;
 };
 
-export const generateLearningResponse = async (request: AiRequest) => {
+const getUtcDayInfo = () => {
+  const now = new Date();
+  const dateKey = now.toISOString().slice(0, 10);
+  const resetAt = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)
+  ).toISOString();
+  const expiresAt = new Date(now.getTime() + 45 * 24 * 60 * 60 * 1000);
+  return { dateKey, resetAt, expiresAt };
+};
+
+export const consumeUserAiQuota = (userId: string, actionLabel: string) =>
+  consumeAiQuota(userId, actionLabel as AiAction);
+
+export const refundUserAiQuota = (userId: string, dateKey: string) =>
+  refundAiQuota(userId, dateKey);
+
+const consumeAiQuota = async (userId: string, action: AiAction) => {
+  const limit = env.AI_DAILY_LIMIT;
+  const { dateKey, resetAt, expiresAt } = getUtcDayInfo();
+
+  try {
+    await AiUsageModel.updateOne(
+      { user: userId, dateKey },
+      { $setOnInsert: { user: userId, dateKey, count: 0, expiresAt } },
+      { upsert: true }
+    );
+  } catch (error) {
+    // Concurrent first request par duplicate-key race safe handle
+    if ((error as { code?: number })?.code !== 11000) throw error;
+  }
+
+  const updated = await AiUsageModel.findOneAndUpdate(
+    { user: userId, dateKey, count: { $lt: limit } },
+    { $inc: { count: 1 }, $set: { lastAction: action } },
+    { new: true }
+  ).lean();
+
+  if (!updated) {
+    throw new AppError(
+      `Daily AI limit reached (${limit} requests/day). Try again after ${resetAt}.`,
+      429,
+      { code: "AI_USER_QUOTA_EXCEEDED", limit, resetAt }
+    );
+  }
+
+  return { dateKey, remaining: Math.max(0, limit - updated.count), limit };
+};
+
+const refundAiQuota = async (userId: string, dateKey: string) => {
+  await AiUsageModel.updateOne(
+    { user: userId, dateKey, count: { $gt: 0 } },
+    { $inc: { count: -1 } }
+  ).catch(() => undefined);
+};
+
+export const generateLearningResponse = async (request: AiRequest, userId?: string) => {
   const key = createCacheKey(request);
   const cached = cache.get(key);
   if (cached && cached.expiresAt > Date.now()) {
-    return { response: cached.response, cached: true, source: "cache", provider: "openrouter" };
+    return { response: cached.response, cached: true, source: "cache", provider: cached.provider };
   }
+
+  const quota = userId ? await consumeAiQuota(userId, request.action) : null;
 
   try {
     const text = await callOpenRouter(request);
-    cache.set(key, { response: text, expiresAt: Date.now() + CACHE_TTL_MS });
-    return { response: text, cached: false, source: "openrouter", provider: "openrouter" };
+    cache.set(key, { response: text, provider: "openrouter", expiresAt: Date.now() + CACHE_TTL_MS });
+    return { response: text, cached: false, source: "openrouter", provider: "openrouter", quota };
   } catch (error) {
     if (error instanceof AppError && error.statusCode === 429 && !request.allowFallback) {
+      if (userId && quota) await refundAiQuota(userId, quota.dateKey);
       throw error;
     }
 
     if (request.allowFallback) {
       try {
         const text = await callGemini(request);
-        cache.set(key, { response: text, expiresAt: Date.now() + CACHE_TTL_MS });
-        return { response: text, cached: false, source: "gemini", provider: "gemini" };
+        cache.set(key, { response: text, provider: "gemini", expiresAt: Date.now() + CACHE_TTL_MS });
+        return { response: text, cached: false, source: "gemini", provider: "gemini", quota };
       } catch (fallbackError) {
         if (fallbackError instanceof AppError && fallbackError.statusCode === 429) {
+          if (userId && quota) await refundAiQuota(userId, quota.dateKey);
           throw fallbackError;
         }
       }
     }
 
     const fallback = buildLocalFallback(request);
-    cache.set(key, { response: fallback, expiresAt: Date.now() + FALLBACK_CACHE_TTL_MS });
-    return { response: fallback, cached: false, source: "local-fallback", provider: "local-fallback" };
+    cache.set(key, { response: fallback, provider: "local-fallback", expiresAt: Date.now() + FALLBACK_CACHE_TTL_MS });
+    return { response: fallback, cached: false, source: "local-fallback", provider: "local-fallback", quota };
   }
 };

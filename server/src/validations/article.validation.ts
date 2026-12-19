@@ -1,19 +1,27 @@
 import { z } from "zod";
 import { ArticleStatus } from "../models/Article";
 import { idParamsSchema, paginationQuerySchema } from "./common.validation";
-
+import { ContentVisibility } from "../types/content";
 const coverImageSchema = z.object({
   url: z.string().url(),
   publicId: z.string().min(1)
 });
-
+  
 export const createArticleSchema = z.object({
   body: z.object({
-    title: z.string().trim().min(3).max(140),
-    content: z.string().min(1),
-    excerpt: z.string().trim().max(260).optional(),
+    title: z
+      .string()
+      .trim()
+      .min(3, "Title must be at least 3 characters")
+      .max(200, "Title must be 200 characters or fewer"),
+    content: z.string().min(1, "Article content cannot be empty"),
+    excerpt: z.string().trim().max(500, "Excerpt must be 500 characters or fewer").optional(),
     status: z.nativeEnum(ArticleStatus).optional(),
-    tags: z.array(z.string().trim().min(1).max(40)).max(10).optional(),
+    tags: z
+      .array(z.string().trim().min(1, "Tag cannot be empty").max(50, "Each tag must be 50 characters or fewer"))
+      .max(15, "You can add up to 15 knowledge areas")
+      .optional(),
+    visibility: z.nativeEnum(ContentVisibility).optional(),
     coverImage: coverImageSchema.optional()
   })
 });
@@ -21,11 +29,20 @@ export const createArticleSchema = z.object({
 export const updateArticleSchema = z.object({
   params: idParamsSchema,
   body: z.object({
-    title: z.string().trim().min(3).max(140).optional(),
-    content: z.string().min(1).optional(),
-    excerpt: z.string().trim().max(260).optional(),
+    title: z
+      .string()
+      .trim()
+      .min(3, "Title must be at least 3 characters")
+      .max(200, "Title must be 200 characters or fewer")
+      .optional(),
+    content: z.string().min(1, "Article content cannot be empty").optional(),
+    excerpt: z.string().trim().max(500, "Excerpt must be 500 characters or fewer").optional(),
+    visibility: z.nativeEnum(ContentVisibility).optional(),
     status: z.nativeEnum(ArticleStatus).optional(),
-    tags: z.array(z.string().trim().min(1).max(40)).max(10).optional(),
+    tags: z
+      .array(z.string().trim().min(1, "Tag cannot be empty").max(50, "Each tag must be 50 characters or fewer"))
+      .max(15, "You can add up to 15 knowledge areas")
+      .optional(),
     coverImage: coverImageSchema.optional()
   })
 });

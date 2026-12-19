@@ -7,7 +7,8 @@ import {
   FileText,
   Layers3,
   NotebookPen,
-  Plus
+  Plus,
+  Sparkles
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -71,6 +72,12 @@ const CREATE_ACTIONS = [
     label: "Learning log",
     description: "Quick insight, note, or daily takeaway",
     icon: NotebookPen
+  },
+  {
+    to: "/synthesis/new",
+    label: "Write synthesis",
+    description: "Connect highlights and notes into structured knowledge",
+    icon: Sparkles
   }
 ] as const;
 

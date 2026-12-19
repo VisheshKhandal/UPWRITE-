@@ -22,7 +22,14 @@ export const likeToggleSchema = z.object({
 
 export const bookmarkToggleSchema = z.object({
   body: contentTargetSchema.extend({
-    collection: z.string().regex(/^[a-f\d]{24}$/i).optional()
+    collection: z.string().regex(/^[a-f\d]{24}$/i).nullable().optional()
+  })
+});
+
+export const savedListQuerySchema = z.object({
+  query: paginationQuerySchema.extend({
+    limit: z.coerce.number().int().positive().max(100).optional(),
+    collection: z.union([z.literal("inbox"), z.string().regex(/^[a-f\d]{24}$/i)]).optional()
   })
 });
 

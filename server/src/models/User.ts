@@ -30,6 +30,9 @@ const userStatsSchema = new Schema(
 const appearanceSettingsSchema = new Schema(
   {
     theme: { type: String, enum: ["light", "dark", "system"], default: "system" },
+    surfacePalette: { type: String, enum: ["charcoal", "obsidian", "slate", "paper"], default: "charcoal" },
+    accentColor: { type: String, enum: ["mint", "sky", "violet", "amber", "rose"], default: "mint" },
+    interfaceRadius: { type: String, enum: ["crisp", "balanced", "soft"], default: "balanced" },
     lineSpacing: { type: Number, min: 1.4, max: 2.2, default: 1.7 },
     fontSize: { type: String, enum: ["small", "medium", "large", "extra-large"], default: "medium" },
     readingWidth: { type: String, enum: ["narrow", "comfortable", "wide"], default: "comfortable" },
@@ -108,6 +111,24 @@ const onboardingSchema = new Schema(
   { _id: false }
 );
 
+const portfolioFeaturedArtifactSchema = new Schema(
+  {
+    kind: { type: String, enum: ["article", "synthesis"], required: true },
+    id: { type: Schema.Types.ObjectId, required: true }
+  },
+  { _id: false }
+);
+
+const portfolioSettingsSchema = new Schema(
+  {
+    enabled: { type: Boolean, default: false },
+    description: { type: String, trim: true, maxlength: 280, default: "" },
+    topics: [{ type: String, trim: true, lowercase: true, maxlength: 40 }],
+    featuredArtifacts: { type: [portfolioFeaturedArtifactSchema], default: [] }
+  },
+  { _id: false }
+);
+
 const userSchema = new Schema(
   {
     name: { type: String, required: true, trim: true, maxlength: 80 },
@@ -151,8 +172,11 @@ const userSchema = new Schema(
     stats: { type: userStatsSchema, default: {} },
     appearanceSettings: { type: appearanceSettingsSchema, default: {} },
     privacySettings: { type: privacySettingsSchema, default: {} },
+    portfolioSettings: { type: portfolioSettingsSchema, default: {} },
     securitySettings: { type: securitySettingsSchema, default: {} },
     onboarding: { type: onboardingSchema, default: {} },
+    introCompleted: { type: Boolean },
+    introCompletedAt: Date,
     lastLoginAt: Date,
     deletedAt: Date
   },

@@ -34,3 +34,24 @@ export const refreshTokenExpiryDate = () => {
   expiresAt.setDate(expiresAt.getDate() + env.REFRESH_TOKEN_EXPIRES_IN_DAYS);
   return expiresAt;
 };
+
+const twoFactorChallengeSecret = () =>
+  crypto.createHmac("sha256", env.ACCESS_TOKEN_SECRET).update("upwrite:2fa-challenge").digest("hex");
+
+export interface TwoFactorChallengePayload {
+  sub: string;
+  purpose: "2fa_challenge";
+}
+
+export const signTwoFactorChallengeToken = (userId: string) =>
+  jwt.sign({ sub: userId, purpose: "2fa_challenge" }, twoFactorChallengeSecret(), {
+    expiresIn: "5m"
+  });
+
+export const verifyTwoFactorChallengeToken = (token: string): TwoFactorChallengePayload => {
+  const decoded = jwt.verify(token, twoFactorChallengeSecret()) as TwoFactorChallengePayload;
+  if (decoded?.purpose !== "2fa_challenge" || !decoded.sub) {
+    throw new Error("Invalid 2FA challenge token");
+  }
+  return decoded;
+};

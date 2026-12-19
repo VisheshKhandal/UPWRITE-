@@ -1,8 +1,10 @@
 import { ArrowRight, BookOpen, Clock, PlayCircle } from "lucide-react";
+import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { articlesApi } from "../../features/articles/articlesApi";
 import { useArticleLinkActivation } from "../../motion/useArticleLinkProps";
+import { MOTION_EASE, useReducedMotionPreference } from "../../motion/system";
 import { cn } from "../../utils/cn";
 import { getImageSrc } from "../../utils/image";
 import type { EligibleContinueReadingItem } from "./todayUtils";
@@ -26,6 +28,7 @@ export const ContinueReadingModule = ({
   onRequireAuth,
   compact = false
 }: ContinueReadingModuleProps) => {
+  const reducedMotion = useReducedMotionPreference();
   const prefetchArticle = articlesApi.usePrefetch("articleBySlug");
   const rawCoverUrl = getImageSrc(item?.coverImage);
   const [coverFailed, setCoverFailed] = useState(false);
@@ -60,12 +63,12 @@ export const ContinueReadingModule = ({
       <section
         aria-label="Continue reading"
         aria-busy="true"
-        className="rounded-lg border border-subtle bg-surface p-4"
+        className="rounded-lg border border-subtle bg-surface-elevated p-4"
       >
-        <div className="h-3 w-28 animate-pulse rounded-xs bg-surface-subtle" />
-        <div className="mt-3 h-4 w-4/5 animate-pulse rounded-xs bg-surface-subtle" />
-        <div className="mt-2 h-3 w-1/2 animate-pulse rounded-xs bg-surface-subtle" />
-        <div className="mt-3 h-1.5 w-full animate-pulse rounded-full bg-surface-subtle" />
+        <div className="h-3 w-28 animate-pulse rounded-xs bg-surface" />
+        <div className="mt-3 h-4 w-4/5 animate-pulse rounded-xs bg-surface" />
+        <div className="mt-2 h-3 w-1/2 animate-pulse rounded-xs bg-surface" />
+        <div className="mt-3 h-1.5 w-full animate-pulse rounded-full bg-surface" />
       </section>
     );
   }
@@ -74,7 +77,7 @@ export const ContinueReadingModule = ({
     return (
       <section
         aria-label="Continue reading"
-        className="rounded-lg border border-subtle bg-surface p-4"
+        className="rounded-lg border border-subtle bg-surface-elevated p-4"
       >
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-xs font-semibold text-content-secondary">Continue reading</h2>
@@ -97,7 +100,10 @@ export const ContinueReadingModule = ({
     return (
       <section
         aria-label="Continue reading"
-        className="rounded-lg border border-subtle bg-surface p-4"
+        className={cn(
+          "rounded-lg border border-accent/30 bg-surface-elevated today-elevated-card",
+          compact ? "p-3.5" : "p-4"
+        )}
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-content-secondary">
@@ -136,7 +142,10 @@ export const ContinueReadingModule = ({
     return (
       <section
         aria-label="Continue reading"
-        className="rounded-lg border border-subtle bg-surface p-4"
+        className={cn(
+          "rounded-lg border border-accent/30 bg-surface-elevated today-elevated-card",
+          compact ? "p-3.5" : "p-4"
+        )}
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-content-secondary">
@@ -158,20 +167,25 @@ export const ContinueReadingModule = ({
     );
   }
 
+  const progressRatio = Math.max(0, Math.min(100, item.progressPercent)) / 100;
+
   return (
     <section
       aria-label="Continue reading"
+      data-article-card-instance={activation.instanceId}
+      data-vt-article-slug={item.slug}
       className={cn(
-        "rounded-lg border border-subtle bg-surface p-4 transition-colors duration-150 hover:border-strong",
+        "rounded-lg border border-accent/40 bg-surface-elevated today-elevated-card transition-[border-color,box-shadow] duration-200 hover:border-accent/70",
+        compact ? "p-3.5" : "p-4",
         activation.isActivating && "border-accent bg-surface-active/60"
       )}
     >
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-content-accent">
-          <PlayCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <PlayCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
           <h2>Continue reading</h2>
         </div>
-        <span className="rounded-full bg-accent-subtle px-2 py-0.5 text-[11px] font-semibold text-content-accent tabular-nums">
+        <span className="rounded-full bg-accent-subtle px-2.5 py-0.5 text-[11px] font-semibold text-content-accent tabular-nums">
           {item.progressPercent}%
         </span>
       </div>
@@ -245,25 +259,28 @@ export const ContinueReadingModule = ({
         </div>
       </div>
 
-      <div className="mt-3">
+      <div className={compact ? "mt-2.5" : "mt-3"}>
         <div
           role="progressbar"
           aria-label={`Reading progress for ${item.title}`}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={item.progressPercent}
-          className="h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle"
+          className="h-1.5 w-full overflow-hidden rounded-full bg-surface"
         >
-          <div
-            className="h-full w-full origin-left rounded-full bg-accent transition-transform duration-200 motion-reduce:transition-none"
-            style={{ transform: `scaleX(${Math.max(0, Math.min(100, item.progressPercent)) / 100})` }}
+          <motion.div
+            initial={reducedMotion ? false : { scaleX: 0 }}
+            animate={{ scaleX: progressRatio }}
+            transition={reducedMotion ? { duration: 0 } : { duration: 0.45, ease: MOTION_EASE }}
+            className="h-full w-full origin-left rounded-full bg-accent"
           />
         </div>
       </div>
 
-      <div className="mt-3 flex items-center justify-between gap-2">
+      <div className={cn("flex items-center justify-between gap-2", compact ? "mt-3" : "mt-4")}>
         <Link
           to={item.articleHref}
+          state={{ articleNavMode: "continue" }}
           onMouseEnter={handlePrefetch}
           onFocus={handlePrefetch}
           onTouchStart={handlePrefetch}
@@ -274,10 +291,10 @@ export const ContinueReadingModule = ({
           onKeyDown={activation.handleKeyDown}
           onBlur={activation.clearActivating}
           onClick={activation.handleClick}
-          className="inline-flex items-center gap-1.5 rounded-xs text-xs font-semibold text-content-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          className="group/cta inline-flex h-9 items-center gap-1.5 rounded-md bg-accent px-3.5 text-xs font-semibold text-on-accent transition-[background-color,transform] duration-150 hover:bg-[var(--accent-hover)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         >
-          <span>Resume article</span>
-          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Resume reading</span>
+          <ArrowRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover/cta:translate-x-0.5" aria-hidden="true" />
         </Link>
       </div>
     </section>

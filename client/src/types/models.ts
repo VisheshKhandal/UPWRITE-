@@ -32,6 +32,8 @@ export interface User {
     github?: string;
     linkedin?: string;
     twitter?: string;
+    introCompleted?: boolean;
+    introCompletedAt?: string;
   };
   bannerImage?: ImageAsset;
   location?: string;
@@ -46,9 +48,16 @@ export interface User {
   createdAt?: string;
 }
 
+export type SurfacePalette = "charcoal" | "obsidian" | "slate" | "paper";
+export type AccentColor = "mint" | "sky" | "violet" | "amber" | "rose";
+export type InterfaceRadius = "crisp" | "balanced" | "soft";
+
 export interface AppearanceSettings {
   lineSpacing?: number;
   theme: "light" | "dark" | "system";
+  surfacePalette?: SurfacePalette;
+  accentColor?: AccentColor;
+  interfaceRadius?: InterfaceRadius;
   fontSize: "small" | "medium" | "large" | "extra-large";
   readingWidth: "narrow" | "comfortable" | "wide";
   reduceMotion: boolean;
@@ -89,6 +98,39 @@ export interface OnboardingState {
 }
 
 export type PostType = "learning" | "achievement" | "insight" | "update";
+export type ContentVisibility = "public" | "followers";
+export type PostSourceKind = "upwrite_article" | "external_link";
+
+export interface UpwriteArticlePostSource {
+  sourceId: string;
+  kind: "upwrite_article";
+  articleId: Id;
+  available: boolean;
+  title?: string;
+  slug?: string;
+  readingTimeMinutes?: number;
+  author?: {
+    _id: Id;
+    name: string;
+    username: string;
+    avatar?: ImageAsset;
+    introCompleted?: boolean;
+    introCompletedAt?: string;
+  };
+}
+
+export interface ExternalLinkPostSource {
+  sourceId: string;
+  kind: "external_link";
+  url: string;
+  title: string;
+  hostname: string;
+  siteName?: string;
+  authorName?: string;
+  excerpt?: string;
+}
+
+export type PostSource = UpwriteArticlePostSource | ExternalLinkPostSource;
 
 export interface Engagement {
   likesCount: number;
@@ -102,9 +144,11 @@ export interface Post {
   author: User;
   title?: string;
   type: PostType;
+  visibility?: ContentVisibility;
   body: string;
   tags?: string[];
   media?: ImageAsset[];
+  sources?: PostSource[];
   engagement?: Engagement;
   viewerLiked?: boolean;
   viewerSaved?: boolean;
@@ -129,6 +173,7 @@ export interface Article {
   slug: string;
   excerpt?: string;
   content?: string;
+  visibility?: ContentVisibility;
   status: ArticleStatus;
   tags?: string[];
   coverImage?: ImageAsset;

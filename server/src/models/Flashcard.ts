@@ -9,10 +9,14 @@ const schema = new Schema({
   difficulty: { type: String, enum: ["easy", "medium", "hard"], default: "medium" },
   dueAt: { type: Date, default: Date.now, index: true },
   lastReviewedAt: Date,
-  interval: { type: Number, default: 1, min: 1 },
+    interval: { type: Number, default: 1, min: 1 },
   easeFactor: { type: Number, default: 2.5, min: 1.3 },
+  repetitions: { type: Number, default: 0, min: 0 },
+  lapses: { type: Number, default: 0, min: 0 },
+  topics: [{ type: String, trim: true, lowercase: true }],
   createdAt: { type: Date, default: Date.now }
 });
 schema.index({ user: 1, dueAt: 1 });
+schema.index({ user: 1, topics: 1 });
 export type Flashcard = InferSchemaType<typeof schema>;
 export const FlashcardModel = model("Flashcard", schema);

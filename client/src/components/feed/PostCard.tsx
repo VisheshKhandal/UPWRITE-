@@ -1,4 +1,4 @@
-import { Heart, MessageCircle } from "lucide-react";
+import { Heart, MessageCircle, Users } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useToggleLikeMutation } from "../../features/likes/likesApi";
@@ -9,11 +9,15 @@ import { formatRelative } from "../../utils/formatDate";
 import { getErrorMessage } from "../../utils/errors";
 import { getImageSrc } from "../../utils/image";
 import { Avatar } from "../ui/Avatar";
+import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { SaveToCollectionButton } from "../saved/SaveToCollectionButton";
 import { useAppDispatch, useAppSelector } from "../../app/hooks";
 import { AuthPrompt } from "../auth/AuthPrompt";
+import { ShareButton } from "../common/ShareMenu";
+import { buildProfileShareUrl } from "../../utils/share";
+import { PostCardSources } from "./PostCardSources";
 
 export const PostCard = ({
   post,
@@ -111,6 +115,12 @@ export const PostCard = ({
             )}
             <span className="type-meta">·</span>
             <span className="type-meta">{formatRelative(post.createdAt)}</span>
+            {post.visibility === "followers" ? (
+              <Badge className="ml-auto gap-1 py-0.5 text-[11px]">
+                <Users className="h-3 w-3" aria-hidden="true" />
+                Followers only
+              </Badge>
+            ) : null}
           </div>
           {authorUsername ? <p className="type-meta">@{authorUsername}</p> : null}
         </div>
@@ -121,6 +131,8 @@ export const PostCard = ({
       ) : null}
 
       <p className="type-body mt-3 whitespace-pre-wrap text-content-primary">{post.body}</p>
+
+      <PostCardSources sources={post.sources} />
 
       {post.tags?.length ? (
         <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1">
@@ -164,6 +176,16 @@ export const PostCard = ({
           contentType="post"
           contentId={post._id}
           initialSaved={post.viewerSaved}
+        />
+        <ShareButton
+          quiet
+          target={{
+            kind: "post",
+            id: post._id,
+            title: post.title || post.body.slice(0, 80) || "Learning log on Upwrite",
+            authorName: post.author?.name ?? post.author?.username,
+            url: buildProfileShareUrl(authorUsername)
+          }}
         />
       </div>
 

@@ -7,7 +7,17 @@ import { pushToast } from "../../features/ui/uiSlice";
 import { Button } from "../ui/Button";
 import { AuthPrompt } from "../auth/AuthPrompt";
 
-export const FollowButton = ({ userId, username, following = false }: { userId: string; username?: string; following?: boolean }) => {
+export const FollowButton = ({
+  userId,
+  username,
+  following = false,
+  compact = false
+}: {
+  userId: string;
+  username?: string;
+  following?: boolean;
+  compact?: boolean;
+}) => {
   const location = useLocation();
   const resumed = useRef(false);
   const dispatch = useAppDispatch();
@@ -54,11 +64,20 @@ export const FollowButton = ({ userId, username, following = false }: { userId: 
     <>
       <Button
         variant={isFollowing ? "secondary" : "primary"}
+        size={compact ? "sm" : "md"}
         loading={followState.isLoading || unfollowState.isLoading}
         onClick={toggleFollow}
-        className="min-w-[6.75rem] tabular-nums"
+        className={
+          compact
+            ? "h-7 min-w-[4.75rem] rounded-full px-2.5 text-[11px] font-semibold tabular-nums"
+            : "min-w-[6.75rem] tabular-nums"
+        }
       >
-        {isFollowing ? <Check className="h-4 w-4 shrink-0" /> : <UserPlus className="h-4 w-4 shrink-0" />}
+        {isFollowing ? (
+          <Check className={compact ? "h-3 w-3 shrink-0" : "h-4 w-4 shrink-0"} />
+        ) : (
+          <UserPlus className={compact ? "h-3 w-3 shrink-0" : "h-4 w-4 shrink-0"} />
+        )}
         <span>{isFollowing ? "Following" : "Follow"}</span>
       </Button>
       <AuthPrompt open={authOpen} message="Sign in to follow this author." action={`follow:${userId}`} onClose={() => setAuthOpen(false)} />

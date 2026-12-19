@@ -2,7 +2,7 @@ import { ArticleModel, ArticleStatus } from "../models/Article";
 import { FollowModel } from "../models/Follow";
 import { TagModel } from "../models/Tag";
 import { UserModel } from "../models/User";
-
+import { buildVisibilityFilter } from "./contentAccess.service";
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
 type CacheEntry<T> = {
@@ -28,11 +28,18 @@ export const exploreService = {
     );
   },
 
-  async topArticles() {
-    return cached("explore:top-articles", () => {
+    async topArticles() {
+    return cached("explore:top-articles", async () => {
+      const visibilityFilter = await buildVisibilityFilter();
+
       return ArticleModel.find({
-        status: ArticleStatus.PUBLISHED,
-        deletedAt: { $exists: false }
+        $and: [
+          {
+            status: ArticleStatus.PUBLISHED,
+            deletedAt: { $exists: false }
+          },
+          visibilityFilter
+        ]
       })
         .sort({
           "stats.viewsCount": -1,
@@ -49,7 +56,10 @@ export const exploreService = {
 
   async featuredCreators() {
     return cached("explore:featured-creators", () =>
-      UserModel.find({ deletedAt: { $exists: false } })
+      UserModel.find({
+        deletedAt: { $exists: false },
+        "privacySettings.profileVisibility": { $ne: "private" }
+      })
         .sort({
           "stats.followersCount": -1,
           "stats.articlesCount": -1,
@@ -69,10 +79,10 @@ export const exploreService = {
     const following = await FollowModel.find({ follower: userId }).select("following").lean();
     const excludedIds = [userId, ...following.map((follow) => String(follow.following))];
     const interests = [...(viewer?.interests ?? []), ...(viewer?.skills ?? [])];
-
     return UserModel.find({
       _id: { $nin: excludedIds },
       deletedAt: { $exists: false },
+      "privacySettings.profileVisibility": { $ne: "private" },
       ...(interests.length ? { $or: [{ interests: { $in: interests } }, { skills: { $in: interests } }] } : {})
     })
       .sort({ "stats.followersCount": -1, createdAt: -1 })

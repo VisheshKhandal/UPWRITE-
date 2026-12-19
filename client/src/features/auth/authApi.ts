@@ -7,14 +7,22 @@ interface AuthResult {
   accessToken: string;
 }
 
+export type LoginResult =
+  | AuthResult
+  | { requiresTwoFactor: true; challengeToken: string };
+
 export const authApi = baseApi.injectEndpoints({
   endpoints: (builder) => ({
     register: builder.mutation<AuthResult, { name: string; username: string; email: string; password: string }>({
       query: (body) => ({ url: "/auth/register", method: "POST", body }),
       transformResponse: (response: ApiResponse<AuthResult>) => unwrapResponse(response)
     }),
-    login: builder.mutation<AuthResult, { emailOrUsername: string; password: string }>({
+    login: builder.mutation<LoginResult, { emailOrUsername: string; password: string }>({
       query: (body) => ({ url: "/auth/login", method: "POST", body }),
+      transformResponse: (response: ApiResponse<LoginResult>) => unwrapResponse(response)
+    }),
+    verifyTwoFactorLogin: builder.mutation<AuthResult, { challengeToken: string; code: string }>({
+      query: (body) => ({ url: "/auth/2fa/verify", method: "POST", body }),
       transformResponse: (response: ApiResponse<AuthResult>) => unwrapResponse(response)
     }),
     refresh: builder.mutation<{ accessToken: string }, void>({
@@ -36,6 +44,11 @@ export const authApi = baseApi.injectEndpoints({
       transformResponse: (response: ApiResponse<User>) => unwrapResponse(response),
       providesTags: ["Auth", "User"]
     }),
+    completeIntro: builder.mutation<{ introCompleted: boolean }, void>({
+      query: () => ({ url: "/auth/intro", method: "POST" }),
+      transformResponse: (response: ApiResponse<{ introCompleted: boolean }>) => unwrapResponse(response),
+      invalidatesTags: ["Auth", "User"]
+    }),
     forgotPassword: builder.mutation<null, { email: string }>({
       query: (body) => ({ url: "/auth/forgot-password", method: "POST", body }),
       transformResponse: (response: ApiResponse<null>) => unwrapResponse(response)
@@ -46,10 +59,12 @@ export const authApi = baseApi.injectEndpoints({
 export const {
   useRegisterMutation,
   useLoginMutation,
+  useVerifyTwoFactorLoginMutation,
   useRefreshMutation,
   useLogoutUserMutation,
   useLogoutAllMutation,
   useMeQuery,
   useLazyMeQuery,
+  useCompleteIntroMutation,
   useForgotPasswordMutation
 } = authApi;

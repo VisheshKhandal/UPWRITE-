@@ -4,10 +4,15 @@ import { ContentType } from "../models/Comment";
 import { LikeModel } from "../models/Like";
 import { PostModel } from "../models/Post";
 import { AppError } from "../utils/AppError";
+import { buildVisibilityFilter } from "./contentAccess.service";
 
-export const getContentOrThrow = async (contentType: ContentType, contentId: string) => {
+export const getContentOrThrow = async (contentType: ContentType, contentId: string, viewerId?: string) => {
+  const visibilityFilter = await buildVisibilityFilter(viewerId);
+
   if (contentType === ContentType.POST) {
-    const post = await PostModel.findOne({ _id: contentId, deletedAt: { $exists: false } });
+    const post = await PostModel.findOne({
+      $and: [{ _id: contentId, deletedAt: { $exists: false } }, visibilityFilter]
+    });
     if (!post) throw new AppError("Post not found", 404);
     return {
       ownerId: String(post.author),
@@ -16,9 +21,14 @@ export const getContentOrThrow = async (contentType: ContentType, contentId: str
   }
 
   const article = await ArticleModel.findOne({
-    _id: contentId,
-    status: ArticleStatus.PUBLISHED,
-    deletedAt: { $exists: false }
+    $and: [
+      {
+        _id: contentId,
+        status: ArticleStatus.PUBLISHED,
+        deletedAt: { $exists: false }
+      },
+      visibilityFilter
+    ]
   });
   if (!article) throw new AppError("Article not found", 404);
 

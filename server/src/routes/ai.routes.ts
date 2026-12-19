@@ -9,12 +9,14 @@ const router = Router();
 
 const aiLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 20,
+  max: 15,
+  keyGenerator: (req) => req.user?.id ?? "anonymous",
   standardHeaders: true,
   legacyHeaders: false,
-  message: { success: false, message: "Too many AI requests. Please slow down and try again." }
+  message: { success: false, message: "Too many AI requests. Please wait a minute and try again." }
 });
 
+router.use(requireAuth);
 router.post("/learning", aiLimiter, validateRequest(aiRequestSchema), generateAiResponse);
 router.post("/study-pack", requireAuth, aiLimiter, validateRequest(aiRequestSchema), generateAiResponse);
 router.post("/highlight", requireAuth, aiLimiter, validateRequest(aiRequestSchema), generateAiResponse);

@@ -1,14 +1,18 @@
 import { useId, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
+  getActiveScrollPosition,
   isModifiedNavigationEvent,
   recordArticleActivation,
-  runOptionalThumbnailViewTransition,
+  runArticleOpenViewTransition,
+  supportsViewTransitions,
   type ArticleNavigationMode
 } from "./articleTransition";
+import { getEffectiveReducedMotion } from "./system";
 
 type UseArticleLinkOptions = {
   slug: string;
+  articleId?: string;
   to?: string;
   mode?: ArticleNavigationMode;
   instanceId?: string;
@@ -19,6 +23,7 @@ type UseArticleLinkOptions = {
 
 export const useArticleLinkActivation = ({
   slug,
+  articleId,
   to,
   mode = "open",
   instanceId: customInstanceId,
@@ -27,11 +32,12 @@ export const useArticleLinkActivation = ({
   onBeforeNavigate
 }: UseArticleLinkOptions) => {
   const reactId = useId();
-  const instanceId = customInstanceId ?? `article-${mode}:${slug || reactId.replace(/:/g, "")}`;
+  const instanceId = customInstanceId ?? `article-${mode}:${slug}:${reactId.replace(/:/g, "")}`;
   const location = useLocation();
   const navigate = useNavigate();
   const [isActivating, setIsActivating] = useState(false);
   const thumbRef = useRef<HTMLElement | null>(null);
+  const titleRef = useRef<HTMLElement | null>(null);
   const targetHref = to ?? `/articles/${slug}`;
 
   const clearActivating = () => {
@@ -61,24 +67,41 @@ export const useArticleLinkActivation = ({
     onBeforeNavigate?.();
 
     const sourceKey = `${location.pathname}${location.search}`;
+    const willUseViewTransition =
+      mode === "open" &&
+      supportsViewTransitions() &&
+      !getEffectiveReducedMotion() &&
+      Boolean(titleRef.current || thumbRef.current);
+
     recordArticleActivation({
+      articleId,
       slug,
       instanceId,
       mode,
       hasThumbnail: Boolean(thumbRef.current),
+      hasTitle: Boolean(titleRef.current),
+      usingViewTransition: willUseViewTransition,
       thumbnailElement: thumbRef.current,
+      titleElement: titleRef.current,
       locationKey: location.key,
       sourcePath: sourceKey,
-      sourceScrollY: typeof window !== "undefined" ? window.scrollY : 0
+      sourceScrollY: getActiveScrollPosition()
     });
 
-    if (thumbRef.current && mode === "open") {
+    if (willUseViewTransition) {
       event.preventDefault();
-      runOptionalThumbnailViewTransition(
+      setIsActivating(true);
+      void runArticleOpenViewTransition(
         () => {
-          navigate(targetHref, state ? { state } : undefined);
+          navigate(targetHref, {
+            state: { ...(state ?? {}), usingViewTransition: true }
+          });
         },
-        { enabled: true }
+        {
+          enabled: true,
+          preloadRoute: () => import("../pages/articles/ArticleDetailPage"),
+          onFinish: () => setIsActivating(false)
+        }
       );
     }
   };
@@ -87,6 +110,7 @@ export const useArticleLinkActivation = ({
     instanceId,
     isActivating,
     thumbRef,
+    titleRef,
     targetHref,
     clearActivating,
     handlePointerDown,
@@ -98,4 +122,3 @@ export const useArticleLinkActivation = ({
     }
   };
 };
-

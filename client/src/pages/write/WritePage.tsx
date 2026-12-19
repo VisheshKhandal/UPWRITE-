@@ -1,55 +1,100 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Check, ChevronDown, FileText, Image, MoreHorizontal, Send, Sparkles, Trash2, Wand2, X } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArticleEditor } from "../../components/article/ArticleEditor";
 import { resolveWriteTab, type WriteTab } from "../../components/today/todayUtils";
 import { Button } from "../../components/ui/Button";
 import { Tabs } from "../../components/ui/Tabs";
 import { SafeImage } from "../../components/ui/SafeImage";
 import { FloatingDropdown } from "../../components/ui/FloatingDropdown";
+import { AudienceSelector } from "../../components/write/AudienceSelector";
+import { LearningLogSourcesPanel } from "../../components/write/LearningLogSourcesPanel";
 import { useAppDispatch, useAppSelector } from "../../app/hooks";
 import { useCreateArticleMutation, useMyArticleQuery, useUpdateArticleMutation } from "../../features/articles/articlesApi";
-import { useCreatePostMutation } from "../../features/posts/postsApi";
+import {
+  POST_BODY_MAX_LENGTH,
+  POST_MAX_SOURCES,
+  POST_TITLE_MAX_LENGTH,
+  type CreatePostSourceInput,
+  useCreatePostMutation,
+  useLazyResolveArticleSourceQuery,
+  usePreviewPostSourceMutation
+} from "../../features/posts/postsApi";
 import { useGenerateLearningResponseMutation, type AiAction } from "../../features/ai/aiApi";
 import { pushToast } from "../../features/ui/uiSlice";
 import { useUploadImageMutation } from "../../features/uploads/uploadsApi";
+import { ModalDialog } from "../../motion/overlays";
 import { MOTION_DURATION, MOTION_EASE, useReducedMotionPreference } from "../../motion/system";
 import { getImageSrc } from "../../utils/image";
-import type { ImageAsset, PostType } from "../../types/models";
+import type { ContentVisibility, ImageAsset, PostType } from "../../types/models";
 import { getErrorMessage } from "../../utils/errors";
 import { consumePromotedNote, noteToArticleContent, storePromotedNote } from "../../utils/promoteNoteToArticle";
+import {
+  clearLearningLogDraft,
+  clearRecoverablePreviousDraft,
+  consumeGuestDraftTransferForUser,
+  createDraftSourceId,
+  createEmptyLearningLogDraft,
+  findDuplicateSource,
+  getLearningLogDraftScope,
+  isLearningLogDraftNonEmpty,
+  loadLearningLogDraft,
+  loadRecoverablePreviousDraft,
+  markGuestDraftTransferForAuth,
+  saveLearningLogDraft,
+  saveRecoverablePreviousDraft,
+  type LearningLogDraft,
+  type LearningLogDraftExternalSource,
+  type LearningLogDraftSource,
+  type LearningLogDraftUpwriteSource
+} from "../../utils/learningLogDraft";
+import {
+  classifySourceInput,
+  ClientSourceUrlError,
+  extractSinglePastedUrl
+} from "../../utils/sourceUrl";
 import { cn } from "../../utils/cn";
 import { AuthPrompt } from "../../components/auth/AuthPrompt";
 
 const LEARNING_LOG_WORD_LIMIT = 1000;
-const LEARNING_LOG_DRAFT_KEY = "upwrite-learning-log-draft-v1";
 
-interface StoredLearningLogDraft {
+interface RouteSourceArticlePreview {
+  articleId: string;
   title?: string;
-  body?: string;
-  type?: PostType;
-  tags?: string;
+  slug?: string;
+  readingTimeMinutes?: number;
+  author?: {
+    _id: string;
+    name: string;
+    username: string;
+    avatar?: ImageAsset;
+  };
 }
 
-const loadLearningLogDraft = (): StoredLearningLogDraft => {
-  try {
-    const raw = localStorage.getItem(LEARNING_LOG_DRAFT_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as StoredLearningLogDraft;
-  } catch {
-    return {};
-  }
-};
+interface ConflictPromptState {
+  articleId: string;
+  incomingSource: LearningLogDraftUpwriteSource;
+}
 
 const countWords = (value: string) => value.trim().split(/\s+/).filter(Boolean).length;
 
-const clampWords = (value: string, limit: number) => {
+const clampBodyInput = (value: string) => {
   const matches = value.match(/\S+\s*/g);
-  if (!matches || matches.length <= limit) return value;
-  return matches.slice(0, limit).join("").trimEnd();
+  const wordClamped = !matches || matches.length <= LEARNING_LOG_WORD_LIMIT
+    ? value
+    : matches.slice(0, LEARNING_LOG_WORD_LIMIT).join("").trimEnd();
+  return wordClamped.length > POST_BODY_MAX_LENGTH
+    ? wordClamped.slice(0, POST_BODY_MAX_LENGTH)
+    : wordClamped;
+};
+
+const getErrorStatusCode = (error: unknown): number | undefined => {
+  if (!error || typeof error !== "object") return undefined;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === "number" ? status : undefined;
 };
 
 const postTypes: { value: PostType; label: string }[] = [
@@ -182,7 +227,13 @@ export default function WritePage() {
       const saved = id
         ? await updateArticle({ id, body: input }).unwrap()
         : await createArticle(input).unwrap();
-      dispatch(pushToast({ title: input.status === "published" ? "Article published" : "Draft saved", tone: "success" }));
+      const toastTitle =
+        input.status === "published"
+          ? input.visibility === "followers"
+            ? "Published to followers"
+            : "Article published"
+          : "Draft saved";
+      dispatch(pushToast({ title: toastTitle, tone: "success" }));
       if (input.status === "published") navigate(`/articles/${saved.author?.username ?? currentUser?.username}/${saved.slug}`);
       else if (!id) navigate(`/write/${saved._id}`);
     } catch (error) {
@@ -216,6 +267,7 @@ export default function WritePage() {
       {/* Keep both editors mounted so switching tabs never discards unsaved writing */}
       <div className={cn("min-h-0 flex-1", tab !== "article" && "hidden")} aria-hidden={tab !== "article"}>
         <ArticleEditor
+          key={`${id ?? "new"}:${currentUser?._id ?? "guest"}`}
           initialArticle={article}
           promotedDraft={promotedDraft ?? undefined}
           coverImage={coverImage ?? article?.coverImage ?? promotedDraft?.coverImage}
@@ -266,75 +318,684 @@ const PostWriter = ({
 }) => {
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const user = useAppSelector((state) => state.auth.user);
-  const initialDraft = useMemo(() => loadLearningLogDraft(), []);
+  const scope = getLearningLogDraftScope(user?._id);
+
+  // Resolve initial draft once on mount; consume guest handoff if authenticated on landing
+  const initialMountState = useMemo(() => {
+    const initialScope = getLearningLogDraftScope(user?._id);
+    if (user?._id) {
+      const transferred = consumeGuestDraftTransferForUser(user._id);
+      if (transferred) {
+        return {
+          draft: transferred,
+          restoredFromGuest: true,
+          hasRecoverable: Boolean(loadRecoverablePreviousDraft(initialScope))
+        };
+      }
+    }
+    return {
+      draft: loadLearningLogDraft(initialScope),
+      restoredFromGuest: false,
+      hasRecoverable: Boolean(loadRecoverablePreviousDraft(initialScope))
+    };
+    // Intentionally evaluated only once for initial mount hydration
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const [authPrompt, setAuthPrompt] = useState<{ open: boolean; message: string; action?: string }>({
     open: false,
     message: "Continue with Upwrite"
   });
-  const [title, setTitle] = useState(initialDraft.title ?? "");
-  const [body, setBody] = useState(initialDraft.body ?? "");
-  const [type, setType] = useState<PostType>(initialDraft.type ?? "learning");
-  const [tags, setTags] = useState(initialDraft.tags ?? "");
+  const [title, setTitle] = useState(initialMountState.draft.title);
+  const [body, setBody] = useState(initialMountState.draft.body);
+  const [type, setType] = useState<PostType>(initialMountState.draft.type);
+  const [visibility, setVisibility] = useState<ContentVisibility>(initialMountState.draft.visibility ?? "public");
+  const [tags, setTags] = useState(initialMountState.draft.tags);
+  const [sources, setSources] = useState<LearningLogDraftSource[]>(initialMountState.draft.sources);
   const [cover, setCover] = useState<ImageAsset | null>(null);
+
+  const [sourceFormOpen, setSourceFormOpen] = useState(false);
+  const [sourceFormError, setSourceFormError] = useState("");
+  const [sourceAttaching, setSourceAttaching] = useState(false);
+  const [highlightedSourceId, setHighlightedSourceId] = useState<string | null>(null);
+  const [conflictPrompt, setConflictPrompt] = useState<ConflictPromptState | null>(null);
+  const [hasRecoverablePreviousDraft, setHasRecoverablePreviousDraft] = useState(initialMountState.hasRecoverable);
+  const [pasteSuggestion, setPasteSuggestion] = useState<{
+    rawUrl: string;
+    labelHost: string;
+    canRemoveFromBody: boolean;
+  } | null>(null);
+
   const [toolsOpen, setToolsOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiResult, setAiResult] = useState<{ label: string; response: string; canApply: boolean; selection?: { start: number; end: number } } | null>(null);
   const [aiStatus, setAiStatus] = useState("");
   const [aiError, setAiError] = useState("");
   const reducedMotion = useReducedMotionPreference();
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
   const aiButtonRef = useRef<HTMLButtonElement | null>(null);
   const toolsButtonRef = useRef<HTMLButtonElement | null>(null);
   const selectionRef = useRef<{ start: number; end: number; text: string } | null>(null);
   const lastAiActionRef = useRef<LearningLogAiAction | null>(null);
+
+  const draftGenerationRef = useRef(0);
+  const prevScopeRef = useRef(scope);
+  const scopeRef = useRef(scope);
+  const sourcesRef = useRef(sources);
+  const handledRouteArticleRef = useRef<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+
+  scopeRef.current = scope;
+  sourcesRef.current = sources;
+
   const [createPost, createState] = useCreatePostMutation();
+  const [previewPostSource] = usePreviewPostSourceMutation();
+  const [resolveArticleSource] = useLazyResolveArticleSourceQuery();
   const [generateAi, aiState] = useGenerateLearningResponseMutation();
+
   const bodyWordCount = useMemo(() => countWords(body), [body]);
   const tagList = useMemo(
-    () => tags.split(",").map((tag) => tag.trim()).filter(Boolean),
+    () =>
+      tags
+        .split(",")
+        .map((tag) => tag.trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 10),
     [tags]
   );
 
-  // Persist unsaved learning log draft locally across tab changes and navigation
+  const flashHighlightedSource = useCallback((sourceId: string) => {
+    setHighlightedSourceId(sourceId);
+    if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedSourceId((current) => (current === sourceId ? null : current));
+    }, 2200);
+  }, []);
+
   useEffect(() => {
-    try {
-      if (!title.trim() && !body.trim() && !tags.trim()) {
-        localStorage.removeItem(LEARNING_LOG_DRAFT_KEY);
-      } else {
-        localStorage.setItem(
-          LEARNING_LOG_DRAFT_KEY,
-          JSON.stringify({ title, body, type, tags })
+    return () => {
+      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (initialMountState.restoredFromGuest) {
+      dispatch(pushToast({ title: "Learning log draft and sources restored", tone: "success" }));
+    }
+  }, [dispatch, initialMountState.restoredFromGuest]);
+
+  const applyDraftToEditor = useCallback((draft: LearningLogDraft) => {
+    sourcesRef.current = draft.sources;
+    setTitle(draft.title);
+    setBody(draft.body);
+    setType(draft.type);
+    setVisibility(draft.visibility ?? "public");
+    setTags(draft.tags);
+    setSources(draft.sources);
+    setCover(null);
+    setSourceFormError("");
+    setPasteSuggestion(null);
+  }, []);
+
+  // Account-scope isolation + guest->user handoff when auth user changes live
+  useEffect(() => {
+    if (prevScopeRef.current === scope) return;
+    prevScopeRef.current = scope;
+    draftGenerationRef.current += 1;
+    handledRouteArticleRef.current = null;
+    setSourceFormOpen(false);
+    setHighlightedSourceId(null);
+    setConflictPrompt(null);
+
+    if (user?._id) {
+      const transferred = consumeGuestDraftTransferForUser(user._id);
+      if (transferred) {
+        applyDraftToEditor(transferred);
+        setHasRecoverablePreviousDraft(Boolean(loadRecoverablePreviousDraft(scope)));
+        dispatch(pushToast({ title: "Learning log draft and sources restored", tone: "success" }));
+        return;
+      }
+    }
+
+    const loaded = loadLearningLogDraft(scope);
+    applyDraftToEditor(loaded);
+    setHasRecoverablePreviousDraft(Boolean(loadRecoverablePreviousDraft(scope)));
+  }, [applyDraftToEditor, dispatch, scope, user?._id]);
+
+  // Persist unsaved learning log draft (including sources-only drafts) under active account scope
+  useEffect(() => {
+    saveLearningLogDraft(scope, { title, body, type, visibility, tags, sources });
+  }, [body, scope, sources, tags, title, type, visibility]);
+
+  const resolveUpwriteSourceDetails = useCallback(
+    async (articleId: string, generation: number) => {
+      try {
+        const resolved = await resolveArticleSource({ articleId }, true).unwrap();
+        if (generation !== draftGenerationRef.current) return;
+        setSources((current) => {
+          let changed = false;
+          const next = current.map((item) => {
+            if (item.kind !== "upwrite_article" || item.articleId !== articleId) return item;
+            changed = true;
+            if (!resolved.available) {
+              return { ...item, resolutionStatus: "unavailable" as const };
+            }
+            return {
+              ...item,
+              title: resolved.title ?? item.title,
+              slug: resolved.slug ?? item.slug,
+              readingTimeMinutes: resolved.readingTimeMinutes ?? item.readingTimeMinutes,
+              author: resolved.author ?? item.author,
+              resolutionStatus: "ready" as const
+            };
+          });
+          return changed ? next : current;
+        });
+      } catch (error) {
+        if (generation !== draftGenerationRef.current) return;
+        const status = getErrorStatusCode(error);
+        if (status === 404 || status === 400) {
+          setSources((current) =>
+            current.map((item) =>
+              item.kind === "upwrite_article" && item.articleId === articleId
+                ? { ...item, resolutionStatus: "unavailable" as const }
+                : item
+            )
+          );
+        }
+      }
+    },
+    [resolveArticleSource]
+  );
+
+  // Hydrate any loaded upwrite_article sources that are still missing resolved details
+  useEffect(() => {
+    const gen = draftGenerationRef.current;
+    for (const source of sources) {
+      if (source.kind === "upwrite_article" && source.resolutionStatus === "loading") {
+        void resolveUpwriteSourceDetails(source.articleId, gen);
+      }
+    }
+    // Only re-check when scope shifts or mounted sources arrive in loading state
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope]);
+
+  const clearSourceArticleParam = useCallback(() => {
+    if (!searchParams.has("sourceArticle")) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete("sourceArticle");
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  // Handle ?sourceArticle=<articleId> entry from Article Reader or Saved Library
+  const sourceArticleParam = searchParams.get("sourceArticle")?.trim() ?? "";
+
+  useEffect(() => {
+    if (!sourceArticleParam) {
+      handledRouteArticleRef.current = null;
+      return;
+    }
+
+    const requestKey = `${scope}:${sourceArticleParam}`;
+    if (handledRouteArticleRef.current === requestKey) return;
+    handledRouteArticleRef.current = requestKey;
+
+    const existing = findDuplicateSource(sourcesRef.current, {
+      kind: "upwrite_article",
+      articleId: sourceArticleParam
+    });
+
+    const routeState = location.state as { sourceArticlePreview?: RouteSourceArticlePreview } | null;
+    const preview =
+      routeState?.sourceArticlePreview?.articleId === sourceArticleParam
+        ? routeState.sourceArticlePreview
+        : undefined;
+
+    if (existing) {
+      if (preview && existing.kind === "upwrite_article" && existing.resolutionStatus === "loading") {
+        setSources((current) =>
+          current.map((item) =>
+            item.sourceId === existing.sourceId && item.kind === "upwrite_article"
+              ? {
+                  ...item,
+                  title: preview.title ?? item.title,
+                  slug: preview.slug ?? item.slug,
+                  readingTimeMinutes: preview.readingTimeMinutes ?? item.readingTimeMinutes,
+                  author: preview.author ?? item.author,
+                  resolutionStatus: "ready"
+                }
+              : item
+          )
+        );
+      } else if (existing.kind === "upwrite_article" && existing.resolutionStatus === "loading") {
+        void resolveUpwriteSourceDetails(sourceArticleParam, draftGenerationRef.current);
+      }
+      return;
+    }
+
+    const incomingSource: LearningLogDraftUpwriteSource = {
+      sourceId: createDraftSourceId(),
+      kind: "upwrite_article",
+      articleId: sourceArticleParam,
+      title: preview?.title,
+      slug: preview?.slug,
+      readingTimeMinutes: preview?.readingTimeMinutes,
+      author: preview?.author,
+      resolutionStatus: preview?.title ? "ready" : "loading"
+    };
+
+    const draftNonEmpty = isLearningLogDraftNonEmpty(
+      { title, body, type, tags, sources: sourcesRef.current },
+      Boolean(cover)
+    );
+
+    if (draftNonEmpty) {
+      setConflictPrompt({
+        articleId: sourceArticleParam,
+        incomingSource
+      });
+      return;
+    }
+
+    setSources((current) => {
+      if (findDuplicateSource(current, { kind: "upwrite_article", articleId: sourceArticleParam })) {
+        return current;
+      }
+      if (current.length >= POST_MAX_SOURCES) return current;
+      return [...current, incomingSource];
+    });
+    if (!preview?.title) {
+      void resolveUpwriteSourceDetails(sourceArticleParam, draftGenerationRef.current);
+    }
+  }, [
+    body,
+    cover,
+    location.state,
+    resolveUpwriteSourceDetails,
+    scope,
+    sourceArticleParam,
+    tags,
+    title,
+    type
+  ]);
+
+  const handleConflictAddToCurrent = () => {
+    if (!conflictPrompt) return;
+    const { incomingSource, articleId } = conflictPrompt;
+    if (sourcesRef.current.length >= POST_MAX_SOURCES) {
+      setSourceFormError(`Maximum ${POST_MAX_SOURCES} sources per log reached.`);
+      setConflictPrompt(null);
+      clearSourceArticleParam();
+      return;
+    }
+
+    setSources((current) => {
+      if (findDuplicateSource(current, { kind: "upwrite_article", articleId })) {
+        return current;
+      }
+      if (current.length >= POST_MAX_SOURCES) return current;
+      return [...current, incomingSource];
+    });
+    setConflictPrompt(null);
+    if (incomingSource.resolutionStatus === "loading") {
+      void resolveUpwriteSourceDetails(articleId, draftGenerationRef.current);
+    }
+  };
+
+  const handleConflictStartNewLog = () => {
+    if (!conflictPrompt) return;
+    const { incomingSource, articleId } = conflictPrompt;
+    saveRecoverablePreviousDraft(scope, { title, body, type, visibility, tags, sources: sourcesRef.current });
+    draftGenerationRef.current += 1;
+    setTitle("");
+    setBody("");
+    setTags("");
+    setType("learning");
+    setCover(null);
+    setSourceFormError("");
+    setPasteSuggestion(null);
+    setSources([incomingSource]);
+    setHasRecoverablePreviousDraft(true);
+    setConflictPrompt(null);
+
+    if (incomingSource.resolutionStatus === "loading") {
+      void resolveUpwriteSourceDetails(articleId, draftGenerationRef.current);
+    }
+  };
+
+  const handleConflictCancel = () => {
+    setConflictPrompt(null);
+    clearSourceArticleParam();
+  };
+
+  const handleRestorePreviousDraft = () => {
+    const recovered = loadRecoverablePreviousDraft(scope);
+    if (!recovered) {
+      setHasRecoverablePreviousDraft(false);
+      return;
+    }
+    draftGenerationRef.current += 1;
+    applyDraftToEditor(recovered);
+    clearRecoverablePreviousDraft(scope);
+    setHasRecoverablePreviousDraft(false);
+    clearSourceArticleParam();
+    for (const source of recovered.sources) {
+      if (source.kind === "upwrite_article" && source.resolutionStatus === "loading") {
+        void resolveUpwriteSourceDetails(source.articleId, draftGenerationRef.current);
+      }
+    }
+    dispatch(pushToast({ title: "Previous draft restored", tone: "success" }));
+  };
+
+  const handleDismissRecoverableDraft = () => {
+    clearRecoverablePreviousDraft(scope);
+    setHasRecoverablePreviousDraft(false);
+  };
+
+  const triggerExternalPreview = useCallback(
+    async (sourceId: string, url: string, generation: number) => {
+      try {
+        const preview = await previewPostSource({ url }).unwrap();
+        if (generation !== draftGenerationRef.current) return;
+        setSources((current) =>
+          current.map((item) => {
+            if (item.sourceId !== sourceId || item.kind !== "external_link" || item.url !== url) {
+              return item;
+            }
+            return {
+              ...item,
+              title: item.customTitle ? item.title : preview.title || item.hostname,
+              siteName: preview.siteName,
+              authorName: preview.authorName,
+              excerpt: preview.excerpt,
+              previewStatus: preview.status,
+              previewMessage: preview.message
+            };
+          })
+        );
+      } catch (error) {
+        if (generation !== draftGenerationRef.current) return;
+        const status = getErrorStatusCode(error);
+        if (status === 400) {
+          // Server rejected this URL as invalid or SSRF-blocked: do not keep an unsafe source
+          setSources((current) => current.filter((item) => item.sourceId !== sourceId));
+          setSourceFormError(getErrorMessage(error, "This URL cannot be attached."));
+          return;
+        }
+        setSources((current) =>
+          current.map((item) =>
+            item.sourceId === sourceId && item.kind === "external_link" && item.url === url
+              ? {
+                  ...item,
+                  previewStatus: "unavailable",
+                  previewMessage: "Preview unavailable. Your source is attached."
+                }
+              : item
+          )
         );
       }
-    } catch {
-      // Ignore storage quota errors
+    },
+    [previewPostSource]
+  );
+
+  const handleAttachUrl = useCallback(
+    async (rawUrl: string, customTitle?: string): Promise<boolean> => {
+      setSourceFormError("");
+      let classified;
+      try {
+        classified = classifySourceInput(rawUrl);
+      } catch (error) {
+        setSourceFormError(
+          error instanceof ClientSourceUrlError
+            ? error.message
+            : "Enter a valid public HTTPS URL or Upwrite article link."
+        );
+        return false;
+      }
+
+      if (classified.kind === "upwrite_article_url") {
+        if (sourcesRef.current.length >= POST_MAX_SOURCES) {
+          setSourceFormError(`Maximum ${POST_MAX_SOURCES} sources per log reached.`);
+          return false;
+        }
+        const gen = draftGenerationRef.current;
+        const reqScope = scopeRef.current;
+        setSourceAttaching(true);
+        try {
+          const resolved = await resolveArticleSource({ url: classified.url }, true).unwrap();
+          if (gen !== draftGenerationRef.current || reqScope !== scopeRef.current) {
+            return false;
+          }
+          if (!resolved?.available || !resolved.articleId) {
+            setSourceFormError("That Upwrite article is unavailable or not published.");
+            return false;
+          }
+          const dup = findDuplicateSource(sourcesRef.current, {
+            kind: "upwrite_article",
+            articleId: resolved.articleId
+          });
+          if (dup) {
+            flashHighlightedSource(dup.sourceId);
+            setSourceFormError("This source is already attached.");
+            return false;
+          }
+          if (sourcesRef.current.length >= POST_MAX_SOURCES) {
+            setSourceFormError(`Maximum ${POST_MAX_SOURCES} sources per log reached.`);
+            return false;
+          }
+          const attached: LearningLogDraftUpwriteSource = {
+            sourceId: createDraftSourceId(),
+            kind: "upwrite_article",
+            articleId: resolved.articleId,
+            title: resolved.title,
+            slug: resolved.slug,
+            readingTimeMinutes: resolved.readingTimeMinutes,
+            author: resolved.author,
+            resolutionStatus: "ready"
+          };
+          setSources((current) =>
+            current.length >= POST_MAX_SOURCES ? current : [...current, attached]
+          );
+          return true;
+        } catch (error) {
+          if (gen === draftGenerationRef.current && reqScope === scopeRef.current) {
+            setSourceFormError(
+              getErrorMessage(error, "That Upwrite article is unavailable or not published.")
+            );
+          }
+          return false;
+        } finally {
+          setSourceAttaching(false);
+        }
+      }
+
+      const duplicate = findDuplicateSource(sourcesRef.current, {
+        kind: "external_link",
+        dedupeKey: classified.dedupeKey
+      });
+      if (duplicate) {
+        flashHighlightedSource(duplicate.sourceId);
+        setSourceFormError("This source is already attached.");
+        return false;
+      }
+
+      if (sourcesRef.current.length >= POST_MAX_SOURCES) {
+        setSourceFormError(`Maximum ${POST_MAX_SOURCES} sources per log reached.`);
+        return false;
+      }
+
+      const sourceId = createDraftSourceId();
+      const trimmedTitle = customTitle?.trim();
+      const immediateSource: LearningLogDraftExternalSource = {
+        sourceId,
+        kind: "external_link",
+        url: classified.url,
+        dedupeKey: classified.dedupeKey,
+        hostname: classified.hostname,
+        title: trimmedTitle || classified.hostname,
+        customTitle: Boolean(trimmedTitle),
+        previewStatus: "loading"
+      };
+
+      const gen = draftGenerationRef.current;
+      setSources((current) =>
+        current.length >= POST_MAX_SOURCES ? current : [...current, immediateSource]
+      );
+      void triggerExternalPreview(sourceId, classified.url, gen);
+      return true;
+    },
+    [flashHighlightedSource, resolveArticleSource, triggerExternalPreview]
+  );
+
+  const handleRemoveSource = (sourceId: string) => {
+    setSourceFormError("");
+    setSources((current) => current.filter((item) => item.sourceId !== sourceId));
+  };
+
+  const handleUpdateExternalTitle = (sourceId: string, nextTitle: string) => {
+    const trimmed = nextTitle.trim().slice(0, 160);
+    setSources((current) =>
+      current.map((item) => {
+        if (item.sourceId !== sourceId || item.kind !== "external_link") return item;
+        if (!trimmed) {
+          return {
+            ...item,
+            title: item.siteName || item.hostname,
+            customTitle: false
+          };
+        }
+        return {
+          ...item,
+          title: trimmed,
+          customTitle: true
+        };
+      })
+    );
+  };
+
+  const handleBodyPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = event.clipboardData?.getData("text/plain") ?? "";
+    const trimmed = pasted.trim();
+    if (!trimmed) return;
+
+    const classified = extractSinglePastedUrl(trimmed);
+    if (!classified) return;
+    if (sourcesRef.current.length >= POST_MAX_SOURCES) return;
+
+    if (classified.kind === "external_link") {
+      if (
+        findDuplicateSource(sourcesRef.current, {
+          kind: "external_link",
+          dedupeKey: classified.dedupeKey
+        })
+      ) {
+        return;
+      }
+      setPasteSuggestion({
+        rawUrl: trimmed,
+        labelHost: classified.hostname,
+        canRemoveFromBody: true
+      });
+    } else {
+      setPasteSuggestion({
+        rawUrl: trimmed,
+        labelHost: "upwrite article",
+        canRemoveFromBody: true
+      });
     }
-  }, [title, body, type, tags]);
+  };
+
+  const handleAcceptPasteSuggestion = () => {
+    if (!pasteSuggestion) return;
+    const rawUrl = pasteSuggestion.rawUrl;
+    setPasteSuggestion(null);
+    void handleAttachUrl(rawUrl);
+  };
+
+  const handleRemovePastedUrlFromBody = () => {
+    if (!pasteSuggestion) return;
+    const target = pasteSuggestion.rawUrl;
+    setBody((current) => {
+      const idx = current.lastIndexOf(target);
+      if (idx === -1) return current;
+      const before = current.slice(0, idx);
+      const after = current.slice(idx + target.length);
+      if (before.endsWith(" ") && after.startsWith(" ")) {
+        return `${before}${after.slice(1)}`;
+      }
+      return `${before}${after}`.trim();
+    });
+    setPasteSuggestion((current) =>
+      current ? { ...current, canRemoveFromBody: false } : null
+    );
+  };
+
+  const prepareExternalSourcePayload = (source: LearningLogDraftExternalSource): CreatePostSourceInput => ({
+    sourceId: source.sourceId,
+    kind: "external_link",
+    url: source.url,
+    ...(source.title && source.title !== source.hostname ? { title: source.title } : {}),
+    ...(source.siteName ? { siteName: source.siteName } : {}),
+    ...(source.authorName ? { authorName: source.authorName } : {}),
+    ...(source.excerpt ? { excerpt: source.excerpt } : {})
+  });
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!title.trim() || !body.trim() || bodyWordCount > LEARNING_LOG_WORD_LIMIT) return;
+    if (!title.trim() || !body.trim() || bodyWordCount > LEARNING_LOG_WORD_LIMIT || body.trim().length > POST_BODY_MAX_LENGTH) {
+      return;
+    }
+
     if (!user) {
+      markGuestDraftTransferForAuth({ title, body, type, visibility, tags, sources });
       setAuthPrompt({ open: true, message: "Sign in before publishing your learning log.", action: "publish" });
       return;
     }
 
+    const payloadSources: CreatePostSourceInput[] | undefined = sources.length
+      ? sources.map((source) =>
+          source.kind === "upwrite_article"
+            ? {
+                sourceId: source.sourceId,
+                kind: "upwrite_article",
+                articleId: source.articleId
+              }
+            : prepareExternalSourcePayload(source)
+        )
+      : undefined;
+
     try {
       await createPost({
-        title: title.trim(),
+        title: title.trim().slice(0, POST_TITLE_MAX_LENGTH),
         body: body.trim(),
         type,
+        visibility,
         tags: tagList,
-        media: cover ? [cover] : undefined
+        media: cover ? [cover] : undefined,
+        sources: payloadSources
       }).unwrap();
-      localStorage.removeItem(LEARNING_LOG_DRAFT_KEY);
+
+      draftGenerationRef.current += 1;
+      clearLearningLogDraft(scope);
+      clearRecoverablePreviousDraft(scope);
       setTitle("");
       setBody("");
       setTags("");
+      setType("learning");
+      setVisibility("public");
+      setSources([]);
       setCover(null);
-      dispatch(pushToast({ title: "Learning log published", tone: "success" }));
+      setSourceFormOpen(false);
+      setSourceFormError("");
+      setPasteSuggestion(null);
+      setHasRecoverablePreviousDraft(false);
+      clearSourceArticleParam();
+      dispatch(pushToast({ title: visibility === "followers" ? "Published to followers" : "Learning log published", tone: "success" }));
       navigate("/?type=logs");
     } catch (error) {
       dispatch(pushToast({ title: getErrorMessage(error, "Sign in before publishing your learning log."), tone: "error" }));
@@ -343,6 +1004,7 @@ const PostWriter = ({
 
   const uploadCover = async (file: File) => {
     if (!user) {
+      markGuestDraftTransferForAuth({ title, body, type, visibility, tags, sources });
       setAuthPrompt({ open: true, message: "Sign in before uploading images.", action: "upload" });
       return;
     }
@@ -371,6 +1033,7 @@ const PostWriter = ({
   const runAiAction = async (item: LearningLogAiAction) => {
     if (aiState.isLoading) return;
     if (!user) {
+      markGuestDraftTransferForAuth({ title, body, type, visibility, tags, sources });
       setAuthPrompt({ open: true, message: "Sign in to build your learning library.", action: "ai" });
       return;
     }
@@ -432,13 +1095,13 @@ const PostWriter = ({
       editor.focus();
       editor.setSelectionRange(start, end);
       editor.setRangeText(replacement, start, end, "end");
-      setBody(editor.value);
+      setBody(clampBodyInput(editor.value));
       selectionRef.current = null;
       setAiResult(null);
       return;
     }
 
-    setBody((current) => current.slice(0, start) + replacement + current.slice(end));
+    setBody((current) => clampBodyInput(current.slice(0, start) + replacement + current.slice(end)));
     setAiResult(null);
   };
 
@@ -464,13 +1127,22 @@ const PostWriter = ({
     dispatch(pushToast({ title: "Learning log expanded into article editor", tone: "success" }));
   };
 
+  const publishDisabled =
+    !title.trim() ||
+    !body.trim() ||
+    bodyWordCount > LEARNING_LOG_WORD_LIMIT ||
+    body.trim().length > POST_BODY_MAX_LENGTH;
+
   return (
     <>
-    <form onSubmit={submit} className={cn("ai-processing-surface learning-log-workspace mx-auto flex h-full min-h-0 w-full max-w-5xl flex-col rounded-xl border border-ink-200/80 bg-white shadow-panel dark:border-ink-800 dark:bg-ink-900", aiState.isLoading && "is-ai-processing")}>
+    <form onSubmit={submit} className={cn("ai-processing-surface learning-log-workspace app-fluid-page mx-auto flex h-full min-h-0 w-full flex-col rounded-xl border border-ink-200/80 bg-white shadow-panel dark:border-ink-800 dark:bg-ink-900", aiState.isLoading && "is-ai-processing")}>
       <div className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-ink-200/70 px-3 py-2 dark:border-ink-800 sm:px-4">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <Tabs value={type} onChange={setType} items={postTypes} className="learning-log-category max-w-full overflow-x-auto" />
-          <span className="hidden shrink-0 text-xs text-ink-500 sm:inline">{bodyWordCount} / {LEARNING_LOG_WORD_LIMIT}</span>
+          <span className="hidden shrink-0 text-xs text-ink-500 sm:inline tabular-nums">
+            {bodyWordCount} / {LEARNING_LOG_WORD_LIMIT}
+            {body.length > POST_BODY_MAX_LENGTH * 0.75 ? ` · ${body.length}/${POST_BODY_MAX_LENGTH} chars` : ""}
+          </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           <div>
@@ -528,11 +1200,18 @@ const PostWriter = ({
               )}
             </div>
           ) : null}
-          <Button loading={createState.isLoading} disabled={!title.trim() || !body.trim() || bodyWordCount > LEARNING_LOG_WORD_LIMIT}>
+          <div className="hidden sm:inline-flex">
+            <AudienceSelector value={visibility} onChange={setVisibility} disabled={createState.isLoading} />
+          </div>
+          <Button type="submit" loading={createState.isLoading} disabled={publishDisabled}>
             <Send className="h-4 w-4" />
             Publish
           </Button>
         </div>
+      </div>
+      <div className="flex items-center justify-between gap-2 border-b border-ink-200/70 px-3 py-2 dark:border-ink-800 sm:hidden">
+        <span className="text-xs font-medium text-ink-500">Audience</span>
+        <AudienceSelector value={visibility} onChange={setVisibility} disabled={createState.isLoading} />
       </div>
       {aiState.isLoading || aiError ? (
         <div className="ai-status-chip static mx-3 mt-2 flex self-start sm:hidden">
@@ -550,27 +1229,54 @@ const PostWriter = ({
         </div>
       ) : null}
 
-      <div className="grid min-h-0 flex-1 grid-rows-[auto_minmax(0,1fr)_auto] px-4 py-4 sm:px-8 sm:py-6">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4 sm:px-8 sm:py-6">
         <input
           value={title}
+          maxLength={POST_TITLE_MAX_LENGTH}
           onChange={(event) => setTitle(event.target.value)}
           placeholder="Learning log title"
           aria-label="Learning log title"
-          className="premium-editor-field min-h-14 w-full bg-transparent text-3xl font-semibold leading-tight text-ink-950 placeholder:text-ink-300 focus:outline-none dark:text-ink-50 dark:placeholder:text-ink-700 sm:text-4xl"
+          className="premium-editor-field min-h-14 shrink-0 w-full bg-transparent text-3xl font-semibold leading-tight text-ink-950 placeholder:text-ink-300 focus:outline-none dark:text-ink-50 dark:placeholder:text-ink-700 sm:text-4xl"
         />
         <textarea
           ref={bodyRef}
           data-writing-editor
           value={body}
-          onChange={(event) => setBody(clampWords(event.target.value, LEARNING_LOG_WORD_LIMIT))}
+          onChange={(event) => setBody(clampBodyInput(event.target.value))}
+          onPaste={handleBodyPaste}
           onSelect={rememberSelection}
           onKeyUp={rememberSelection}
           onMouseUp={rememberSelection}
           placeholder="Capture the lesson, question, progress, or idea while it is still fresh..."
           aria-label="Learning log body"
-          className="premium-editor-field min-h-0 w-full resize-none bg-transparent py-3 font-reading text-lg leading-8 text-ink-800 placeholder:text-ink-400 focus:outline-none dark:text-ink-100 dark:placeholder:text-ink-600"
+          className="premium-editor-field min-h-[10rem] w-full flex-1 resize-none bg-transparent py-2 font-reading text-lg leading-8 text-ink-800 placeholder:text-ink-400 focus:outline-none dark:text-ink-100 dark:placeholder:text-ink-600"
         />
-        <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-t border-ink-200/70 pt-3 text-sm text-ink-500 dark:border-ink-800">
+
+        <div className="shrink-0">
+          <LearningLogSourcesPanel
+            sources={sources}
+            highlightedSourceId={highlightedSourceId}
+            formOpen={sourceFormOpen}
+            formError={sourceFormError}
+            attaching={sourceAttaching}
+            onToggleForm={(open) => {
+              setSourceFormOpen(open);
+              if (!open) setSourceFormError("");
+            }}
+            onAttachUrl={handleAttachUrl}
+            onRemoveSource={handleRemoveSource}
+            onUpdateExternalTitle={handleUpdateExternalTitle}
+            pasteSuggestion={pasteSuggestion}
+            onAcceptPasteSuggestion={handleAcceptPasteSuggestion}
+            onRemovePastedUrlFromBody={handleRemovePastedUrlFromBody}
+            onDismissPasteSuggestion={() => setPasteSuggestion(null)}
+            hasRecoverablePreviousDraft={hasRecoverablePreviousDraft}
+            onRestorePreviousDraft={handleRestorePreviousDraft}
+            onDismissRecoverableDraft={handleDismissRecoverableDraft}
+          />
+        </div>
+
+        <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-t border-ink-200/70 pt-3 text-sm text-ink-500 dark:border-ink-800">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <input
               value={tags}
@@ -581,8 +1287,20 @@ const PostWriter = ({
             />
             <ChevronDown className="h-4 w-4 shrink-0 text-ink-400" aria-hidden="true" />
           </div>
-          <span className="sm:hidden">{bodyWordCount} / {LEARNING_LOG_WORD_LIMIT}</span>
+          <span className="sm:hidden tabular-nums">{bodyWordCount} / {LEARNING_LOG_WORD_LIMIT}</span>
         </div>
+
+        {cover ? (
+          <div className="shrink-0 overflow-hidden rounded-lg border border-ink-200 dark:border-ink-800">
+            <div className="relative">
+              <SafeImage src={getImageSrc(cover)} alt="Learning log image" className="max-h-52 w-full object-cover" fallbackLabel="Image" />
+              <Button type="button" variant="danger" size="sm" className="absolute right-3 top-3" onClick={() => setCover(null)}>
+                <Trash2 className="h-4 w-4" />
+                Remove
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <input
@@ -596,18 +1314,6 @@ const PostWriter = ({
           event.currentTarget.value = "";
         }}
       />
-
-      {cover ? (
-        <div className="mx-4 mb-4 overflow-hidden rounded-lg border border-ink-200 dark:border-ink-800 sm:mx-8 sm:mb-6">
-          <div className="relative">
-            <SafeImage src={getImageSrc(cover)} alt="Learning log image" className="max-h-52 w-full object-cover" fallbackLabel="Image" />
-            <Button type="button" variant="danger" size="sm" className="absolute right-3 top-3" onClick={() => setCover(null)}>
-              <Trash2 className="h-4 w-4" />
-              Remove
-            </Button>
-          </div>
-        </div>
-      ) : null}
 
       <AnimatePresence>
         {aiResult ? (
@@ -645,6 +1351,32 @@ const PostWriter = ({
         ) : null}
       </AnimatePresence>
     </form>
+
+    <ModalDialog
+      open={Boolean(conflictPrompt)}
+      onClose={handleConflictCancel}
+      eyebrow="Unsaved learning log"
+      title="Add source to existing draft?"
+      description={
+        conflictPrompt?.incomingSource.title
+          ? `You already have an unsaved draft. Choose what to do with "${conflictPrompt.incomingSource.title}".`
+          : "You already have an unsaved draft. Choose whether to attach this Upwrite article to it or start fresh."
+      }
+      maxWidthClassName="max-w-md"
+    >
+      <div className="grid gap-2">
+        <Button type="button" variant="primary" onClick={handleConflictAddToCurrent}>
+          Add to current draft
+        </Button>
+        <Button type="button" variant="secondary" onClick={handleConflictStartNewLog}>
+          Start a new log
+        </Button>
+        <Button type="button" variant="ghost" onClick={handleConflictCancel}>
+          Cancel
+        </Button>
+      </div>
+    </ModalDialog>
+
     <AuthPrompt
       open={authPrompt.open}
       message={authPrompt.message}

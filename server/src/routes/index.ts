@@ -18,6 +18,7 @@ import savedRoutes from "./saved.routes";
 import settingsRoutes from "./settings.routes";
 import aiRoutes from "./ai.routes";
 import contactRoutes from "./contact.routes";
+import synthesisRoutes from "./synthesis.routes";
 import { flashcardsRoutes, highlightsRoutes, knowledgeAreasRoutes, notesRoutes, readingProgressRoutes, studyPacksRoutes } from "./learning.routes";
 
 const router = Router();
@@ -47,5 +48,6 @@ router.use("/flashcards", flashcardsRoutes);
 router.use("/study-packs", studyPacksRoutes);
 router.use("/reading-progress", readingProgressRoutes);
 router.use("/knowledge-areas", knowledgeAreasRoutes);
+router.use("/synthesis", synthesisRoutes);
 
 export default router;

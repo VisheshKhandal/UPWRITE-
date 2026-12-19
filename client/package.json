@@ -9,7 +9,10 @@
     "preview": "vite preview",
     "typecheck": "tsc -b",
     "test:reader": "node --experimental-strip-types --test tests/reader.test.mjs",
-    "test:dock": "node --experimental-strip-types --test tests/scrollAwareDock.test.mjs"
+    "test:dock": "node --experimental-strip-types --test tests/scrollAwareDock.test.mjs",
+    "test:loading": "node --experimental-strip-types --test tests/articleLoading.test.mjs",
+    "test:sources": "node --experimental-strip-types --test tests/learningLogSources.test.mjs",
+    "test:spaced": "node --experimental-strip-types --test tests/spacedRepetition.test.mjs"
   },
   "dependencies": {
     "@reduxjs/toolkit": "^2.5.0",

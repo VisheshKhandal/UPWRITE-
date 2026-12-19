@@ -29,8 +29,13 @@ export const articleController = {
   }),
 
   incrementView: asyncHandler(async (req, res) => {
-    await articleService.incrementViewCount(routeParam(req, "id"));
+    await articleService.incrementViewCount(routeParam(req, "id"), req.user?.id);
     return sendSuccess(res, null, "View recorded", 200);
+  }),
+
+  incrementShare: asyncHandler(async (req, res) => {
+    await articleService.incrementShareCount(routeParam(req, "id"), req.user?.id);
+    return sendSuccess(res, null, "Share recorded", 200);
   }),
 
   getRelated: asyncHandler(async (req, res) => {

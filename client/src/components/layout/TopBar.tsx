@@ -9,6 +9,7 @@ import {
   PenLine,
   Search,
   Settings,
+  Sparkles,
   Sun,
   UserRound,
   X
@@ -21,7 +22,8 @@ import { logout } from "../../features/auth/authSlice";
 import { useLogoutUserMutation } from "../../features/auth/authApi";
 import { useNotificationsQuery } from "../../features/notifications/notificationsApi";
 import { baseApi } from "../../services/baseApi";
-import { pushToast, toggleTheme } from "../../features/ui/uiSlice";
+import { pushToast, toggleTheme, openWhatsNew } from "../../features/ui/uiSlice";
+import { hasSeenWhatsNew, UPWRITE_RELEASE_VERSION } from "../../features/whatsNew/releaseUpdates";
 import { useBodyScrollLock, useModalFocusTrap } from "../../motion/overlays";
 import {
   getBackdropVariants,
@@ -47,6 +49,7 @@ interface UtilityIconButtonProps {
   ariaExpanded?: boolean;
   ariaHasPopup?: "dialog" | "menu" | "listbox";
   tourId?: string;
+  whatsNewTrigger?: boolean;
   className?: string;
   children: ReactNode;
 }
@@ -62,6 +65,7 @@ const UtilityIconButton = forwardRef<HTMLButtonElement, UtilityIconButtonProps>(
       ariaExpanded,
       ariaHasPopup,
       tourId,
+      whatsNewTrigger,
       className,
       children
     },
@@ -79,6 +83,7 @@ const UtilityIconButton = forwardRef<HTMLButtonElement, UtilityIconButtonProps>(
         aria-expanded={ariaExpanded}
         aria-haspopup={ariaHasPopup}
         data-tour={tourId}
+        data-whats-new-trigger={whatsNewTrigger ? "true" : undefined}
         className={cn(
           "group/util relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-transparent text-content-muted transition-[background-color,border-color,color] duration-150 hover:bg-surface-hover hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]",
           active && "border-accent bg-accent-subtle text-content-accent",
@@ -335,6 +340,14 @@ export const TopBar = () => {
       });
     }
     const secondaryGroup: AccountMenuItem[] = [
+      {
+        label: "What's New",
+        icon: Sparkles,
+        action: () => {
+          setMenuOpen(false);
+          dispatch(openWhatsNew());
+        }
+      },
       { label: "About Upwrite", icon: Info, action: () => go("/about") },
       { label: "Help Center", icon: HelpCircle, action: () => go("/help") }
     ];
@@ -416,6 +429,8 @@ export const TopBar = () => {
   };
 
   const themeLabel = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+  const whatsNewOpen = useAppSelector((state) => state.ui.whatsNewOpen);
+  const whatsNewUnseen = !hasSeenWhatsNew(UPWRITE_RELEASE_VERSION, user?._id);
   const isNotificationsPage = pathname === "/notifications" || pathname.startsWith("/notifications/");
   const bellLabel =
     unreadCount > 0
@@ -425,7 +440,7 @@ export const TopBar = () => {
   return (
     <>
       <header className="sticky top-0 z-20 border-b border-subtle bg-surface/95 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-[88rem] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8">
+        <div className="app-topbar-inner mx-auto flex h-16 w-full items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8">
           {/* Left area: Clean brand logo on <lg (no hamburger menu); Search aligned with main content area on md+ */}
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <Link
@@ -455,6 +470,32 @@ export const TopBar = () => {
               className="md:hidden"
             >
               <Search className="h-4 w-4" aria-hidden="true" />
+            </UtilityIconButton>
+
+            <UtilityIconButton
+              label="What's New in Upwrite"
+              tooltip="What's New"
+              active={whatsNewOpen}
+              ariaExpanded={whatsNewOpen}
+              ariaHasPopup="dialog"
+              whatsNewTrigger
+              onClick={() => {
+                setMenuOpen(false);
+                setNotificationsOpen(false);
+                closeDesktopSearch();
+                dispatch(openWhatsNew());
+              }}
+              className="hidden sm:inline-flex"
+            >
+              <span className="relative inline-flex items-center justify-center">
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                {whatsNewUnseen ? (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -top-1 -right-1 h-2 w-2 rounded-full bg-accent ring-2 ring-surface"
+                  />
+                ) : null}
+              </span>
             </UtilityIconButton>
 
             <UtilityIconButton

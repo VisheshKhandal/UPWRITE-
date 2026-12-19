@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import crypto from "crypto";
 import { OAuth2Client } from "google-auth-library";
+import { UserModel } from "../models/User";
 import { env } from "../config/env";
 import { authService } from "../services/auth.service";
 import { AppError } from "../utils/AppError";
@@ -97,6 +98,19 @@ export const authController = {
 
   login: asyncHandler(async (req, res) => {
     const result = await authService.login(req.body, clientContext(req));
+    if ("requiresTwoFactor" in result) {
+      return sendSuccess(
+        res,
+        { requiresTwoFactor: true, challengeToken: result.challengeToken },
+        "Two-factor verification required"
+      );
+    }
+    setRefreshCookie(res, result.refreshToken);
+    return sendSuccess(res, { user: result.user, accessToken: result.accessToken }, "Logged in");
+  }),
+
+  verifyTwoFactorLogin: asyncHandler(async (req, res) => {
+    const result = await authService.verifyTwoFactorLogin(req.body, clientContext(req));
     setRefreshCookie(res, result.refreshToken);
     return sendSuccess(res, { user: result.user, accessToken: result.accessToken }, "Logged in");
   }),
@@ -263,6 +277,13 @@ export const authController = {
   me: asyncHandler(async (req, res) => {
     const user = await authService.me(req.user!.id);
     return sendSuccess(res, user, "Current user");
+  }),
+
+  completeIntro: asyncHandler(async (req, res) => {
+    await UserModel.findByIdAndUpdate(req.user!.id, {
+      $set: { introCompleted: true, introCompletedAt: new Date() }
+    });
+    return sendSuccess(res, { introCompleted: true }, "Introduction completed");
   }),
 
   forgotPassword: asyncHandler(async (req, res) => {

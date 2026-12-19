@@ -29,7 +29,29 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|share/|assets/|sw\\.js|workbox-.*\\.js|manifest\\.webmanifest|favicon.*|apple-touch-icon\\.png|android-chrome-.*\\.png|maskable-icon-.*\\.png|UPWRITE.*\\.png).*)",
+      "source": "/articles/:username/:slug",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(WhatsApp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|Slackbot|Discordbot|TelegramBot|Pinterest|Applebot|vkShare|redditbot|SkypeUriPreview).*"
+        }
+      ],
+      "destination": "/api/og?type=article&username=:username&slug=:slug"
+    },
+    {
+      "source": "/profile/:username",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": "(?i).*(WhatsApp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|Slackbot|Discordbot|TelegramBot|Pinterest|Applebot|vkShare|redditbot|SkypeUriPreview).*"
+        }
+      ],
+      "destination": "/api/og?type=profile&username=:username"
+    },
+    {
+      "source": "/((?!api/|share/|assets/|sw\\.js|workbox-.*\\.js|manifest\\.webmanifest|favicon.*|apple-touch-icon\\.png|android-chrome-.*\\.png|maskable-icon-.*\\.png|upwrite-og\\.png|UPWRITE.*\\.png).*)",
       "destination": "/index.html"
     }
   ]

@@ -30,3 +30,7 @@ VITE_API_URL=http://localhost:5000/api/v1
 ## Product Direction
 
 The UI is intentionally calm, content-first, responsive, and performance-conscious. Upwrite should feel premium through clarity, speed, typography, spacing, and consistency rather than heavy visual effects.
+
+## What's New recording preview
+
+Run the frontend with `npm run dev`, then open `/?whatsNew=recording` to play the deterministic 16.8-second announcement preview over safe demo data. The application renders only the preview and its background; browser toolbar removal is outside the page's control. For a clean 1920×1080 capture, use browser fullscreen or kiosk mode and set the viewport to 1920×1080.

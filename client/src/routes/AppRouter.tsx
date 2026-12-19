@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router-dom";
 import { RootLayout } from "../layouts/RootLayout";
 import { AuthLayout } from "../layouts/AuthLayout";
 import { ReaderLayout } from "../layouts/ReaderLayout";
@@ -25,6 +25,15 @@ const HelpPage = lazy(() => import("../pages/help/HelpPage"));
 const NotFoundPage = lazy(() => import("../pages/NotFoundPage"));
 const ReviewPage = lazy(() => import("../pages/review/ReviewPage"));
 const StudioPage = lazy(() => import("../pages/studio/StudioPage"));
+const SynthesisPage = lazy(() => import("../pages/synthesis/SynthesisPage"));
+const SynthesisWorkspacePage = lazy(() => import("../pages/synthesis/SynthesisWorkspacePage"));
+const PublicSynthesisPage = lazy(() => import("../pages/synthesis/PublicSynthesisPage"));
+const IntroPage = lazy(() => import("../pages/intro/IntroPage"));
+
+const LegacyProfileRedirect = () => {
+  const { username = "" } = useParams();
+  return <Navigate to={username ? `/profile/${encodeURIComponent(username)}` : "/"} replace />;
+};
 
 const PageLoader = () => (
   <div className="grid min-h-[50vh] place-items-center">
@@ -57,11 +66,16 @@ export const AppRouter = () => (
             />
           </Route>
 
+          <Route element={<ProtectedRoute />}>
+            <Route path="/intro" element={<IntroPage />} />
+          </Route>
+
           <Route element={<AppLayout />}>
             <Route index element={<FeedPage />} />
             <Route path="/today" element={<FeedPage />} />
             <Route path="/read" element={<SearchPage />} />
             <Route path="/profile/:username" element={<ProfilePage />} />
+            <Route path="/u/:username" element={<LegacyProfileRedirect />} />
             <Route path="/search" element={<SearchPage />} />
             <Route path="/about" element={<AboutPage />} />
             <Route path="/help" element={<HelpPage />} />
@@ -72,11 +86,16 @@ export const AppRouter = () => (
             <Route path="/bookmarks" element={<Navigate to="/saved" replace />} />
             <Route path="/collections" element={<Navigate to="/saved" replace />} />
             <Route path="/write" element={<WritePage />} />
+            <Route path="/synthesis/public/:id" element={<PublicSynthesisPage />} />
 
             <Route element={<ProtectedRoute />}>
+              <Route path="/synthesis" element={<SynthesisPage mode="dashboard" />} />
+              <Route path="/synthesis/new" element={<SynthesisPage mode="new" />} />
+              <Route path="/synthesis/:id" element={<SynthesisWorkspacePage />} />
               <Route path="/studio" element={<StudioPage />} />
               <Route path="/write/:id" element={<WritePage />} />
               <Route path="/notifications" element={<NotificationsPage />} />
+              <Route path="/settings" element={<Navigate to="/settings/profile" replace />} />
               <Route path="/settings/profile" element={<ProfileSettingsPage />} />
             </Route>
           </Route>

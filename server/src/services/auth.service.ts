@@ -8,8 +8,11 @@ import {
   refreshTokenExpiryDate,
   signAccessToken,
   signRefreshToken,
-  verifyRefreshToken
+  signTwoFactorChallengeToken,
+  verifyRefreshToken,
+  verifyTwoFactorChallengeToken
 } from "../utils/tokens";
+import { verifyTotp } from "../utils/totp";
 
 interface ClientContext {
   userAgent?: string;
@@ -17,7 +20,7 @@ interface ClientContext {
 }
 
 const publicUserFields =
-  "name username email role emailVerified avatar bio skills interests socialLinks stats appearanceSettings privacySettings securitySettings.recoveryEmail securitySettings.recoveryEmailVerified securitySettings.emailAlerts securitySettings.inAppNotifications securitySettings.twoFactorEnabled onboarding createdAt";
+  "name username email role emailVerified avatar bio skills interests socialLinks stats appearanceSettings privacySettings securitySettings.recoveryEmail securitySettings.recoveryEmailVerified securitySettings.emailAlerts securitySettings.inAppNotifications securitySettings.twoFactorEnabled onboarding introCompleted createdAt";
 
 interface AuthUser {
   _id: unknown;
@@ -146,6 +149,7 @@ export const authService = {
       username: input.username,
       email: input.email,
       passwordHash,
+      introCompleted: false,
       onboarding: { required: false, completed: true, completedAt: new Date() }
     });
 
@@ -185,6 +189,67 @@ export const authService = {
       }
       throw new AppError("Invalid credentials", 401);
     }
+    if (user.securitySettings?.twoFactorEnabled) {
+      return {
+        requiresTwoFactor: true as const,
+        challengeToken: signTwoFactorChallengeToken(String(user._id))
+      };
+    }
+    const seenDevice = await RefreshTokenModel.exists({
+      user: user._id,
+      userAgent: context.userAgent,
+      revokedAt: { $exists: false }
+    });
+    user.lastLoginAt = new Date();
+    await user.save();
+
+    const tokens = await issueTokenPair(asAuthUser(user), context);
+    
+    const publicUser = await UserModel.findById(user._id).select(publicUserFields).lean();
+    await recordSecurityEvent(SecurityEventType.LOGIN_SUCCESS, context, user._id, identifier);
+    if (!seenDevice) {
+      await recordSecurityEvent(SecurityEventType.NEW_DEVICE_LOGIN, context, user._id, identifier);
+    }
+
+    return { user: publicUser, ...tokens };
+  },
+
+  async verifyTwoFactorLogin(input: { challengeToken: string; code: string }, context: ClientContext) {
+    let payload: ReturnType<typeof verifyTwoFactorChallengeToken>;
+    try {
+      payload = verifyTwoFactorChallengeToken(input.challengeToken);
+    } catch {
+      throw new AppError("Two-factor verification session expired. Please sign in again.", 401);
+    }
+
+    const user = await UserModel.findOne({ _id: payload.sub, deletedAt: { $exists: false } }).select(
+      "+securitySettings.twoFactorSecret +securitySettings.backupCodes"
+    );
+
+    if (!user || !user.securitySettings?.twoFactorEnabled) {
+      throw new AppError("Two-factor verification is not active for this account", 401);
+    }
+
+    const secret = user.securitySettings.twoFactorSecret ? String(user.securitySettings.twoFactorSecret) : "";
+    const email = user.email ? String(user.email) : undefined;
+    let verified = Boolean(secret && verifyTotp(secret, input.code));
+
+    if (!verified && user.securitySettings.backupCodes?.length) {
+      const normalizedBackup = input.code.replace(/[\s-]+/g, "").toUpperCase();
+      for (const entry of user.securitySettings.backupCodes) {
+        if (entry.usedAt) continue;
+        if (await bcrypt.compare(normalizedBackup, String(entry.codeHash))) {
+          entry.usedAt = new Date();
+          verified = true;
+          break;
+        }
+      }
+    }
+
+    if (!verified) {
+      await recordSecurityEvent(SecurityEventType.LOGIN_FAILED, context, user._id, email, { method: "2fa" });
+      throw new AppError("Invalid two-factor authentication code", 401);
+    }
 
     const seenDevice = await RefreshTokenModel.exists({
       user: user._id,
@@ -196,9 +261,9 @@ export const authService = {
 
     const tokens = await issueTokenPair(asAuthUser(user), context);
     const publicUser = await UserModel.findById(user._id).select(publicUserFields).lean();
-    await recordSecurityEvent(SecurityEventType.LOGIN_SUCCESS, context, user._id, identifier);
+    await recordSecurityEvent(SecurityEventType.LOGIN_SUCCESS, context, user._id, email, { method: "2fa" });
     if (!seenDevice) {
-      await recordSecurityEvent(SecurityEventType.NEW_DEVICE_LOGIN, context, user._id, identifier);
+      await recordSecurityEvent(SecurityEventType.NEW_DEVICE_LOGIN, context, user._id, email);
     }
 
     return { user: publicUser, ...tokens };
@@ -211,6 +276,7 @@ export const authService = {
       deletedAt: { $exists: false }
     });
 
+
     if (!user) {
       user = await UserModel.create({
         name: identity.name,
@@ -219,6 +285,7 @@ export const authService = {
         provider: identity.provider,
         providerId: identity.providerId,
         emailVerified: true,
+        introCompleted: false,
         onboarding: { required: false, completed: true, completedAt: new Date() }
       });
     } else if (!user.providerId || user.provider !== identity.provider) {

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Send, Trash2 } from "lucide-react";
-import { useCreatePostMutation } from "../../features/posts/postsApi";
+import { useCreatePostMutation, POST_BODY_MAX_LENGTH } from "../../features/posts/postsApi";
 import { useUploadImageMutation } from "../../features/uploads/uploadsApi";
-import type { ImageAsset, PostType } from "../../types/models";
+import type { ContentVisibility, ImageAsset, PostType } from "../../types/models";
 import { getErrorMessage } from "../../utils/errors";
 import { useAppDispatch } from "../../app/hooks";
 import { pushToast } from "../../features/ui/uiSlice";
@@ -11,6 +11,7 @@ import { Card } from "../ui/Card";
 import { Textarea } from "../ui/Textarea";
 import { Tabs } from "../ui/Tabs";
 import { UploadDropzone } from "../common/UploadDropzone";
+import { AudienceSelector } from "../write/AudienceSelector";
 
 const postTypes: { value: PostType; label: string }[] = [
   { value: "learning", label: "Learning" },
@@ -22,6 +23,7 @@ const postTypes: { value: PostType; label: string }[] = [
 export const PostComposer = () => {
   const dispatch = useAppDispatch();
   const [type, setType] = useState<PostType>("learning");
+  const [visibility, setVisibility] = useState<ContentVisibility>("public");
   const [body, setBody] = useState("");
   const [tags, setTags] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -34,8 +36,9 @@ export const PostComposer = () => {
     () =>
       tags
         .split(",")
-        .map((tag) => tag.trim())
-        .filter(Boolean),
+        .map((tag) => tag.trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 10),
     [tags]
   );
 
@@ -76,6 +79,7 @@ export const PostComposer = () => {
 
       await createPost({
         type,
+        visibility,
         body: body.trim(),
         tags: tagList,
         media
@@ -83,8 +87,9 @@ export const PostComposer = () => {
 
       setBody("");
       setTags("");
+      setVisibility("public");
       clearImage();
-      dispatch(pushToast({ title: "Post shared", tone: "success" }));
+      dispatch(pushToast({ title: visibility === "followers" ? "Published to followers" : "Post shared", tone: "success" }));
     } catch (error) {
       dispatch(pushToast({ title: getErrorMessage(error, "Could not create post"), tone: "error" }));
     }
@@ -96,10 +101,14 @@ export const PostComposer = () => {
         <Tabs items={postTypes} value={type} onChange={setType} className="w-full overflow-x-auto sm:w-auto" />
         <Textarea
           value={body}
-          onChange={(event) => setBody(event.target.value)}
+          maxLength={POST_BODY_MAX_LENGTH}
+          onChange={(event) => setBody(event.target.value.slice(0, POST_BODY_MAX_LENGTH))}
           placeholder="What did you learn, build, understand, or complete today?"
           className="min-h-28 border-0 bg-ink-50 text-base shadow-none dark:bg-ink-950"
         />
+        <div className="flex justify-end text-xs text-ink-500 tabular-nums">
+          {body.length} / {POST_BODY_MAX_LENGTH}
+        </div>
 
         <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
           <div className="space-y-3">
@@ -126,10 +135,13 @@ export const PostComposer = () => {
               placeholder="react, system-design, dsa"
               className="h-10 w-full rounded-lg border border-ink-200 bg-white px-3 text-sm dark:border-ink-800 dark:bg-ink-900"
             />
-            <Button onClick={onSubmit} loading={isLoading || uploadState.isLoading} disabled={!body.trim()}>
-              <Send className="h-4 w-4" />
-              Share
-            </Button>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <AudienceSelector value={visibility} onChange={setVisibility} disabled={isLoading || uploadState.isLoading} />
+              <Button onClick={onSubmit} loading={isLoading || uploadState.isLoading} disabled={!body.trim()}>
+                <Send className="h-4 w-4" />
+                Share
+              </Button>
+            </div>
           </div>
         </div>
       </div>

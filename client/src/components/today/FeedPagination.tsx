@@ -1,3 +1,6 @@
+import { motion } from "framer-motion";
+import { MOTION_DURATION, MOTION_SPRING, useReducedMotionPreference } from "../../motion/system";
+import { cn } from "../../utils/cn";
 import { Button } from "../ui/Button";
 import { buildPaginationRange } from "./todayUtils";
 
@@ -14,13 +17,15 @@ export const FeedPagination = ({
   disabled = false,
   onPageChange
 }: FeedPaginationProps) => {
+  const reducedMotion = useReducedMotionPreference();
+
   if (totalPages <= 1) return null;
 
   const tokens = buildPaginationRange(page, totalPages);
 
   return (
     <nav
-      className="flex flex-wrap items-center justify-center gap-1.5 pt-4"
+      className="flex flex-wrap items-center justify-center gap-1.5 pt-6 pb-2"
       aria-label="Feed pagination"
     >
       <Button
@@ -34,18 +39,32 @@ export const FeedPagination = ({
 
       {tokens.map((token) =>
         typeof token === "number" ? (
-          <Button
+          <motion.button
             key={token}
-            variant={token === page ? "primary" : "secondary"}
-            size="sm"
+            type="button"
             disabled={disabled}
+            whileTap={reducedMotion ? undefined : { scale: 0.94 }}
+            transition={{ duration: MOTION_DURATION.press }}
             onClick={() => onPageChange(token)}
             aria-current={token === page ? "page" : undefined}
             aria-label={`Page ${token}`}
-            className="min-w-9 tabular-nums"
+            className={cn(
+              "relative isolate inline-flex h-8 min-w-9 items-center justify-center rounded-md border px-2.5 text-xs font-semibold tabular-nums transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-50",
+              token === page
+                ? "border-transparent text-on-accent"
+                : "border-subtle bg-surface text-content-secondary hover:bg-surface-hover hover:text-content-primary"
+            )}
           >
-            {token}
-          </Button>
+            {token === page ? (
+              <motion.span
+                layoutId={reducedMotion ? undefined : "today-pagination-active-pill"}
+                transition={reducedMotion ? { duration: 0 } : MOTION_SPRING.indicator}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-md bg-accent shadow-xs"
+              />
+            ) : null}
+            <span className="relative z-10">{token}</span>
+          </motion.button>
         ) : (
           <span
             key={token}
@@ -68,4 +87,3 @@ export const FeedPagination = ({
     </nav>
   );
 };
-

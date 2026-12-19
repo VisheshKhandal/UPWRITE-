@@ -1,6 +1,7 @@
 import { baseApi, unwrapResponse } from "../../services/baseApi";
 import type { ApiResponse, PaginationQuery } from "../../types/api";
-import type { Article, ArticleStatus, ImageAsset } from "../../types/models";
+import type { Article, ArticleStatus, ContentVisibility, ImageAsset } from "../../types/models";
+export const ARTICLES_REQUEST_TIMEOUT_MS = 20_000;
 
 export interface ArticleInput {
   title: string;
@@ -8,13 +9,18 @@ export interface ArticleInput {
   excerpt?: string;
   status?: ArticleStatus;
   tags?: string[];
+  visibility?: ContentVisibility;
   coverImage?: ImageAsset;
 }
 
 export const articlesApi = baseApi.injectEndpoints({
   endpoints: (builder) => ({
     articles: builder.query<Article[], (PaginationQuery & { tag?: string; author?: string; authorId?: string }) | void>({
-      query: (params) => ({ url: "/articles", params: params ?? undefined }),
+      query: (params) => ({
+        url: "/articles",
+        params: params ?? undefined,
+        timeout: ARTICLES_REQUEST_TIMEOUT_MS
+      }),
       transformResponse: (response: ApiResponse<Article[]>) => unwrapResponse(response),
       providesTags: ["Article"]
     }),
@@ -35,6 +41,10 @@ export const articlesApi = baseApi.injectEndpoints({
     }),
     incrementArticleView: builder.mutation<null, string>({
       query: (id) => ({ url: `/articles/${id}/view`, method: "POST" }),
+      transformResponse: (response: ApiResponse<null>) => unwrapResponse(response)
+    }),
+    incrementArticleShare: builder.mutation<null, string>({
+      query: (id) => ({ url: `/articles/${id}/share`, method: "POST" }),
       transformResponse: (response: ApiResponse<null>) => unwrapResponse(response)
     }),
     relatedArticles: builder.query<Article[], string>({
@@ -65,7 +75,9 @@ export const {
   useMyArticlesQuery,
   useMyArticleQuery,
   useArticleBySlugQuery,
+  useLazyArticleBySlugQuery,
   useIncrementArticleViewMutation,
+  useIncrementArticleShareMutation,
   useRelatedArticlesQuery,
   useCreateArticleMutation,
   useUpdateArticleMutation,

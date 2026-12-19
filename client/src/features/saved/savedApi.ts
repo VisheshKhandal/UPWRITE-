@@ -11,7 +11,7 @@ export const savedApi = baseApi.injectEndpoints({
     }),
     saveContent: builder.mutation<
       { bookmarked: boolean },
-      { contentType: ContentType; contentId: string; collection?: string }
+      { contentType: ContentType; contentId: string; collection?: string | null }
     >({
       query: (body) => ({ url: "/saved", method: "POST", body }),
       transformResponse: (response: ApiResponse<{ bookmarked: boolean }>) => unwrapResponse(response),

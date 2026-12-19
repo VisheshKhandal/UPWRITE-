@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getHeadings, resolvePassage, togglePanel, restorationMode, bodyProgress } from '../src/components/article/readerModel.ts';
+import { getHeadings, resolvePassage, togglePanel, restorationMode, bodyProgress, createReadingDwellGate, MIN_CONTINUE_READING_DWELL_MS } from '../src/components/article/readerModel.ts';
 test('Markdown headings share unique Unicode-aware anchors, exclude fences and include all depths', () => {
   const source = '# **Hello** [world](https://example.com)\n## हिंदी में पढ़ें\n## Repeat\n## Repeat\n```md\n# Not a heading\n```\nSetext title\n---\n###### Deep\n' + Array.from({length: 20}, (_, i) => `## Section ${i}`).join('\n');
   const headings = getHeadings(source);
@@ -56,4 +56,22 @@ test('flashcards validate malformed payloads and keep supported legacy responses
   assert.deepEqual(parseFlashcards('{"flashcards":[]}'),[]);
   assert.deepEqual(parseFlashcards('not valid cards'),[]);
   assert.deepEqual(parseFlashcards('Q1: What is this?\nA: A legacy answer.'),[{question:'What is this?',answer:'A legacy answer.'}]);
+});
+test('continue reading dwell gate blocks quick visits, ignores background time, and qualifies after active threshold', () => {
+  assert.equal(MIN_CONTINUE_READING_DWELL_MS, 20_000);
+  const gate = createReadingDwellGate({ now: 1_000, isVisible: true });
+  assert.equal(gate.isQualified(10_000), false);
+  assert.equal(gate.remainingMs(10_000), 11_000);
+  // Hide tab at 11s (10s active accumulated) and stay hidden for 60s: should NOT qualify.
+  assert.equal(gate.setVisible(false, 11_000), false);
+  assert.equal(gate.isQualified(71_000), false);
+  assert.equal(gate.remainingMs(71_000), 10_000);
+  // Resume visibility at 71s and stay 10s more (total 20s active): qualifies.
+  assert.equal(gate.setVisible(true, 71_000), false);
+  assert.equal(gate.isQualified(80_999), false);
+  assert.equal(gate.isQualified(81_000), true);
+  assert.equal(gate.remainingMs(81_000), 0);
+  // Existing in-progress or Continue Reading visits qualify immediately.
+  const resumedGate = createReadingDwellGate({ initiallyQualified: true, now: 1_000 });
+  assert.equal(resumedGate.isQualified(1_000), true);
 });

@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import { BookmarkModel } from "../models/Bookmark";
 import { CollectionModel } from "../models/Collection";
 import { AppError } from "../utils/AppError";
@@ -18,7 +19,28 @@ export const collectionService = {
       CollectionModel.countDocuments(filter)
     ]);
 
-    return { items, meta: paginationMeta(page, limit, total) };
+    if (!items.length) {
+      return { items, meta: paginationMeta(page, limit, total) };
+    }
+
+    const collectionIds = items.map((item) => item._id);
+    const countRows = await BookmarkModel.aggregate<{ _id: mongoose.Types.ObjectId; count: number }>([
+      {
+        $match: {
+          user: new mongoose.Types.ObjectId(ownerId),
+          collection: { $in: collectionIds }
+        }
+      },
+      { $group: { _id: "$collection", count: { $sum: 1 } } }
+    ]);
+    const countsById = new Map(countRows.map((row) => [String(row._id), row.count]));
+
+    const hydrated = items.map((item) => ({
+      ...item,
+      itemsCount: countsById.get(String(item._id)) ?? 0
+    }));
+
+    return { items: hydrated, meta: paginationMeta(page, limit, total) };
   },
 
   async update(collectionId: string, ownerId: string, input: Record<string, unknown>) {

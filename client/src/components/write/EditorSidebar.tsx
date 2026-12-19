@@ -188,8 +188,16 @@ export function EditorSidebar({
         {tab === "details" ? (
           <div className="space-y-4">
             <div>
-              <label className="text-sm font-medium text-ink-900 dark:text-ink-100">Excerpt</label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-sm font-medium text-ink-900 dark:text-ink-100">Excerpt</label>
+                <span className={cn("text-xs tabular-nums", excerpt.trim().length > 500 ? "font-medium text-rose-600 dark:text-rose-400" : "text-ink-500")}>
+                  {excerpt.trim().length} / 500
+                </span>
+              </div>
               <Textarea value={excerpt} onChange={(event) => onExcerptChange(event.target.value)} className="mt-2 min-h-24" placeholder="Short summary for feeds and search..." />
+              {excerpt.trim().length > 500 ? (
+                <p className="mt-1 text-xs text-rose-600 dark:text-rose-400">Excerpt must be 500 characters or fewer.</p>
+              ) : null}
             </div>
 
             <div>
@@ -293,12 +301,22 @@ export function EditorSidebar({
 
       <AnimatePresence>
         {open && isBelowXl ? (
-          <div className="fixed inset-0 z-50 xl:hidden" role="dialog" aria-modal="true" aria-label="Document tools">
+          <motion.div
+            key="editor-sidebar-drawer"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, pointerEvents: "none" }}
+            transition={{ duration: reducedMotion ? 0.08 : 0.18 }}
+            className="fixed inset-0 z-50 xl:hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Document tools"
+          >
             <motion.button
               type="button"
               aria-label="Close document tools"
               onClick={onClose}
-              className="fixed inset-0 z-40 bg-ink-950/45 backdrop-blur-[2px]"
+              className="fixed inset-0 z-40 bg-ink-950/45"
               variants={backdropVariants}
               initial="initial"
               animate="animate"
@@ -315,7 +333,7 @@ export function EditorSidebar({
             >
               {renderSidebarCard(true)}
             </motion.aside>
-          </div>
+          </motion.div>
         ) : null}
       </AnimatePresence>
     </>

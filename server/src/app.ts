@@ -33,12 +33,23 @@ export const createApp = () => {
     })
   );
 
+  const requestOrigin = (req: express.Request) => {
+    const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const proto = forwardedProto || req.protocol;
+    const host = req.get("x-forwarded-host")?.split(",")[0]?.trim() || req.get("host");
+    return host ? `${proto}://${host}` : env.CLIENT_URL;
+  };
+
   app.get(
     "/articles/:username/:slug",
     asyncHandler(async (req, res, next) => {
       const username = String(req.params.username);
       const slug = String(req.params.slug);
-      const meta = await sharePreviewService.article(username, slug);
+      const clientOrigin = typeof req.query.clientOrigin === "string" ? req.query.clientOrigin : env.CLIENT_URL;
+      const meta = await sharePreviewService.article(username, slug, {
+        clientOrigin,
+        imageBaseOrigin: requestOrigin(req)
+      });
       if (!meta) return next();
 
       res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -48,14 +59,60 @@ export const createApp = () => {
   );
 
   app.get(
+    "/profile/:username",
+    asyncHandler(async (req, res, next) => {
+      const username = String(req.params.username);
+      const clientOrigin = typeof req.query.clientOrigin === "string" ? req.query.clientOrigin : env.CLIENT_URL;
+      const meta = await sharePreviewService.profile(username, {
+        clientOrigin,
+        imageBaseOrigin: requestOrigin(req)
+      });
+      if (!meta) return next();
+
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600");
+      return res.send(sharePreviewService.renderProfileHtml(meta));
+    })
+  );
+
+  app.get("/share/upwrite-og.png", (_req, res) => {
+    const png = sharePreviewService.renderBrandPng();
+    res.setHeader("Content-Type", "image/png");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.setHeader("Cache-Control", "public, max-age=3600, s-maxage=86400");
+    return res.send(png);
+  });
+
+  app.get(
+    "/share/articles/:username/:slug/og.png",
+    asyncHandler(async (req, res, next) => {
+      const username = String(req.params.username);
+      const slug = String(req.params.slug);
+      const meta = await sharePreviewService.article(username, slug, {
+        imageBaseOrigin: requestOrigin(req)
+      });
+      if (!meta) return next();
+
+      const png = sharePreviewService.renderArticlePng(meta);
+      res.setHeader("Content-Type", "image/png");
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600");
+      return res.send(png);
+    })
+  );
+
+  app.get(
     "/share/articles/:username/:slug/preview.svg",
     asyncHandler(async (req, res, next) => {
       const username = String(req.params.username);
       const slug = String(req.params.slug);
-      const meta = await sharePreviewService.article(username, slug);
+      const meta = await sharePreviewService.article(username, slug, {
+        imageBaseOrigin: requestOrigin(req)
+      });
       if (!meta) return next();
 
       res.setHeader("Content-Type", "image/svg+xml; charset=utf-8");
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
       res.setHeader("Cache-Control", "public, max-age=300, s-maxage=3600");
       return res.send(sharePreviewService.renderFallbackImage(meta));
     })

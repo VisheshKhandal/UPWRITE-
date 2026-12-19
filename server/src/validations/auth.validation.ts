@@ -43,3 +43,10 @@ export const resetPasswordSchema = z.object({
     password: passwordSchema
   })
 });
+
+export const verifyTwoFactorLoginSchema = z.object({
+  body: z.object({
+    challengeToken: z.string().min(10),
+    code: z.string().trim().min(6, "Enter a 6-digit authenticator code or backup code").max(20)
+  })
+});

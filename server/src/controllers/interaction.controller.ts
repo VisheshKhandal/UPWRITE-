@@ -16,7 +16,7 @@ export const interactionController = {
   }),
 
   listComments: asyncHandler(async (req, res) => {
-    const result = await interactionService.listComments(req);
+    const result = await interactionService.listComments(req, req.user?.id);
     return sendSuccess(res, result.items, "Comments", 200, result.meta);
   }),
 

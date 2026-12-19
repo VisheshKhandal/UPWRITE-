@@ -2,10 +2,12 @@ import { ArticleModel, ArticleStatus } from "../models/Article";
 import { FollowModel } from "../models/Follow";
 import { UserModel } from "../models/User";
 import { AppError } from "../utils/AppError";
-import { createExcerpt, createSlug, estimateReadingTime } from "../utils/content";
+import { createExcerpt, createSlug, estimateReadingTime, normalizeArticleContent } from "../utils/content";
 import { getPagination, paginationMeta } from "../utils/pagination";
 import { attachViewerStateToContentList, getViewerInteractionSets } from "./content.service";
 import { normalizeTags, upsertTags } from "./tag.service";
+import { ContentVisibility } from "../types/content";
+import {buildVisibilityFilter} from "./contentAccess.service";
 import type { Request } from "express";
 
 const makeUniqueSlug = async (title: string, authorId: string, currentId?: string) => {
@@ -30,12 +32,14 @@ export const articleService = {
   async create(authorId: string, input: Record<string, unknown>) {
     const tags = normalizeTags(input.tags as string[] | undefined);
     const status = (input.status as ArticleStatus | undefined) ?? ArticleStatus.DRAFT;
-    const content = String(input.content);
+    const content = normalizeArticleContent(String(input.content));
     const article = await ArticleModel.create({
       ...input,
+      content,
       author: authorId,
       tags,
       status,
+      visibility: input.visibility ?? ContentVisibility.PUBLIC,
       slug: await makeUniqueSlug(String(input.title), authorId),
       excerpt: input.excerpt ?? createExcerpt(content),
       readingTimeMinutes: estimateReadingTime(content),
@@ -69,16 +73,20 @@ export const articleService = {
       }
       filter.author = author._id;
     }
+    const visibilityFilter = await buildVisibilityFilter(currentUserId);
+    const queryFilter: Record<string, unknown> = {
+      $and: [filter, visibilityFilter]
+    };
 
     const [rawItems, total] = await Promise.all([
-      ArticleModel.find(filter)
+      ArticleModel.find(queryFilter)
         .sort({ publishedAt: -1, createdAt: -1, _id: -1 })
         .skip(skip)
         .limit(limit)
         .select("-content")
         .populate("author", "name username avatar bio")
         .lean(),
-      ArticleModel.countDocuments(filter)
+      ArticleModel.countDocuments(queryFilter)
     ]);
 
     const items = await attachViewerStateToContentList("article", rawItems, currentUserId);
@@ -101,12 +109,13 @@ export const articleService = {
   async getBySlug(username: string, slug: string, currentUserId?: string) {
     const author = await UserModel.findOne({ username }).select("_id").lean();
     if (!author) throw new AppError("Article not found", 404);
-
+    const visibilityFilter = await buildVisibilityFilter(currentUserId);
     const article = await ArticleModel.findOne({
       slug,
       author: author._id,
       status: ArticleStatus.PUBLISHED,
-      deletedAt: { $exists: false }
+      deletedAt: { $exists: false },
+      ...visibilityFilter
     })
       .populate("author", "name username avatar bio stats")
       .lean();
@@ -123,33 +132,65 @@ export const articleService = {
     const key = `article:${String(article._id)}`;
     return {
       ...article,
+      content: typeof article.content === "string" ? normalizeArticleContent(article.content) : article.content,
       viewerLiked: interactionSets.likedKeys.has(key),
       viewerSaved: interactionSets.savedKeys.has(key),
       author: article.author ? { ...(article.author as object), isFollowing } : article.author
     };
   },
 
-  async incrementViewCount(articleId: string) {
-    const article = await ArticleModel.findOneAndUpdate({ _id: articleId, status: ArticleStatus.PUBLISHED, deletedAt: { $exists: false } }, { $inc: { "stats.viewsCount": 1 } });
+  async incrementViewCount(articleId: string, currentUserId?: string) {
+    const visibilityFilter = await buildVisibilityFilter(currentUserId);
+    const article = await ArticleModel.findOneAndUpdate(
+      {
+        $and: [
+          { _id: articleId, status: ArticleStatus.PUBLISHED, deletedAt: { $exists: false } },
+          visibilityFilter
+        ]
+      },
+      { $inc: { "stats.viewsCount": 1 } }
+    );
     if (!article) throw new AppError("Article not found", 404);
   },
 
-  async getRelated(articleId: string, currentUserId?: string) {
+  async incrementShareCount(articleId: string, currentUserId?: string) {
+    const visibilityFilter = await buildVisibilityFilter(currentUserId);
+    const article = await ArticleModel.findOneAndUpdate(
+      {
+        $and: [
+          { _id: articleId, status: ArticleStatus.PUBLISHED, deletedAt: { $exists: false } },
+          visibilityFilter
+        ]
+      },
+      { $inc: { "stats.sharesCount": 1 } }
+    );
+    if (!article) throw new AppError("Article not found", 404);
+  },
+
+    async getRelated(articleId: string, currentUserId?: string) {
+    const visibilityFilter = await buildVisibilityFilter(currentUserId);
+
     const article = await ArticleModel.findOne({
       _id: articleId,
       status: ArticleStatus.PUBLISHED,
-      deletedAt: { $exists: false }
+      deletedAt: { $exists: false },
+      ...visibilityFilter
     }).lean();
 
     if (!article) throw new AppError("Article not found", 404);
 
     const related = await ArticleModel.find({
-      _id: { $ne: articleId },
-      status: ArticleStatus.PUBLISHED,
-      deletedAt: { $exists: false },
-      $or: [
-        { author: article.author },
-        ...(article.tags?.length ? [{ tags: { $in: article.tags } }] : [])
+      $and: [
+        {
+          _id: { $ne: articleId },
+          status: ArticleStatus.PUBLISHED,
+          deletedAt: { $exists: false },
+          $or: [
+            { author: article.author },
+            ...(article.tags?.length ? [{ tags: { $in: article.tags } }] : [])
+          ]
+        },
+        visibilityFilter
       ]
     })
       .sort({ publishedAt: -1, createdAt: -1, _id: -1 })
@@ -185,13 +226,14 @@ export const articleService = {
     }
 
     if (input.content) {
-      article.content = String(input.content);
+      article.content = normalizeArticleContent(String(input.content));
       article.readingTimeMinutes = estimateReadingTime(article.content);
       if (!input.excerpt) article.excerpt = createExcerpt(article.content);
     }
 
     if (input.excerpt !== undefined) article.excerpt = String(input.excerpt);
     if (input.tags) article.tags = normalizeTags(input.tags as string[]);
+    if(input.visibility !== undefined) article.visibility = input.visibility as ContentVisibility;
     if (input.coverImage) article.coverImage = input.coverImage as { url?: string; publicId?: string };
     if (input.status) article.status = input.status as ArticleStatus;
 

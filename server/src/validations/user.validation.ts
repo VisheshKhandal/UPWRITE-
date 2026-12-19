@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { idParamsSchema } from "./common.validation";
+import { idParamsSchema, objectIdSchema } from "./common.validation";
 
 export const updateProfileSchema = z.object({
   body: z.object({
@@ -27,3 +27,22 @@ export const usernameParamsSchema = z.object({
 export const userIdParamsSchema = z.object({
   params: idParamsSchema
 });
+
+export const updatePortfolioSchema = z.object({
+  body: z.object({
+    enabled: z.boolean().optional(),
+    description: z.string().trim().max(280).optional(),
+    topics: z.array(z.string().trim().min(1).max(40)).max(10).optional(),
+    featuredArtifacts: z
+      .array(
+        z.object({
+          kind: z.enum(["article", "synthesis"]),
+          id: objectIdSchema
+        })
+      )
+      .max(8)
+      .optional()
+  })
+});
+
+export type UpdatePortfolioInput = z.infer<typeof updatePortfolioSchema>["body"];

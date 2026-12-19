@@ -78,3 +78,64 @@ export type SupportPanel = 'closed' | 'contents' | 'notebook';
 export const togglePanel = (current: SupportPanel, next: SupportPanel): SupportPanel => current === next ? 'closed' : next;
 export const restorationMode = (hash: string, isPop: boolean, hasHistoryPosition: boolean, isContinue: boolean) => hash ? 'hash' : isPop && hasHistoryPosition ? 'history' : isContinue ? 'resume' : 'offer';
 export const bodyProgress = (top: number, height: number, viewport: number) => Math.round(Math.min(100, Math.max(0, (viewport - top - 64) / Math.max(1, height - 64) * 100)));
+
+export const MIN_CONTINUE_READING_DWELL_MS = 20_000;
+
+export interface ReadingDwellGate {
+  isQualified: (now?: number) => boolean;
+  remainingMs: (now?: number) => number;
+  elapsedMs: (now?: number) => number;
+  setVisible: (visible: boolean, now?: number) => boolean;
+  markQualified: () => void;
+}
+
+/**
+ * Gates Continue Reading persistence until the reader spends enough active visible
+ * time on the article, preventing brief visits (such as opening just to share) from
+ * polluting Continue Reading.
+ */
+export function createReadingDwellGate(options: {
+  thresholdMs?: number;
+  initiallyQualified?: boolean;
+  isVisible?: boolean;
+  now?: number;
+} = {}): ReadingDwellGate {
+  const thresholdMs = Math.max(0, options.thresholdMs ?? MIN_CONTINUE_READING_DWELL_MS);
+  let qualified = Boolean(options.initiallyQualified) || thresholdMs === 0;
+  let accumulatedMs = 0;
+  const startNow = options.now ?? Date.now();
+  let visibleSince: number | null = !qualified && (options.isVisible ?? true) ? startNow : null;
+
+  const elapsedMs = (now = Date.now()) =>
+    accumulatedMs + (visibleSince !== null ? Math.max(0, now - visibleSince) : 0);
+
+  const isQualified = (now = Date.now()) => {
+    if (qualified) return true;
+    if (elapsedMs(now) >= thresholdMs) {
+      qualified = true;
+      visibleSince = null;
+      return true;
+    }
+    return false;
+  };
+
+  return {
+    elapsedMs,
+    isQualified,
+    remainingMs: (now = Date.now()) => (isQualified(now) ? 0 : Math.max(0, thresholdMs - elapsedMs(now))),
+    setVisible: (visible: boolean, now = Date.now()) => {
+      if (isQualified(now)) return true;
+      if (visible) {
+        if (visibleSince === null) visibleSince = now;
+      } else if (visibleSince !== null) {
+        accumulatedMs += Math.max(0, now - visibleSince);
+        visibleSince = null;
+      }
+      return isQualified(now);
+    },
+    markQualified: () => {
+      qualified = true;
+      visibleSince = null;
+    }
+  };
+}

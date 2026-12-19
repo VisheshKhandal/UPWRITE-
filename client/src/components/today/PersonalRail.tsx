@@ -1,12 +1,31 @@
-import { ArrowUpRight, Bookmark, FileText, PenLine } from "lucide-react";
-import { Link } from "react-router-dom";
+import { motion } from "framer-motion";
+import { useRef } from "react";
+import type { SynthesisSummaryItem } from "../../features/synthesis/synthesis.types";
+import { useStickyRailTop } from "../../hooks/useStickyRailTop";
+import { MOTION_DURATION, MOTION_EASE, useReducedMotionPreference } from "../../motion/system";
+import type { Article, Tag } from "../../types/models";
 import { ContinueReadingModule } from "./ContinueReadingModule";
 import { DraftModule } from "./DraftModule";
+import { LearningPulseModule } from "./LearningPulseModule";
+import { ReadingQueueModule } from "./ReadingQueueModule";
+import { TrendingTopicsModule } from "./TrendingTopicsModule";
 import type { EligibleContinueReadingItem, EligibleDraftSummary } from "./todayUtils";
 
-interface PersonalWorkspaceProps {
+export interface PersonalWorkspaceProps {
   continueReadingItem: EligibleContinueReadingItem | null;
   latestDraft: EligibleDraftSummary | null;
+  activeSynthesis?: SynthesisSummaryItem | null;
+  dueCardsCount: number;
+  totalCardsCount: number;
+  highlightsCount: number;
+  savedCount: number;
+  learningLoading: boolean;
+  readingQueueArticles: Article[];
+  readingQueueMode: "queue" | "top";
+  readingQueueLoading: boolean;
+  trendingTags: Tag[];
+  fallbackTagNames: string[];
+  tagsLoading: boolean;
   isAuthenticated: boolean;
   progressLoading: boolean;
   progressError: boolean;
@@ -17,9 +36,24 @@ interface PersonalWorkspaceProps {
   onRequireAuth: (targetPath: string, message: string) => void;
 }
 
+const STICKY_TOP_PX = 80;
+const STICKY_BOTTOM_GAP_PX = 20;
+
 export const PersonalRail = ({
   continueReadingItem,
   latestDraft,
+  activeSynthesis,
+  dueCardsCount,
+  totalCardsCount,
+  highlightsCount,
+  savedCount,
+  learningLoading,
+  readingQueueArticles,
+  readingQueueMode,
+  readingQueueLoading,
+  trendingTags,
+  fallbackTagNames,
+  tagsLoading,
   isAuthenticated,
   progressLoading,
   progressError,
@@ -29,104 +63,98 @@ export const PersonalRail = ({
   onRetryDrafts,
   onRequireAuth
 }: PersonalWorkspaceProps) => {
+  const reducedMotion = useReducedMotionPreference();
+  const asideRef = useRef<HTMLElement | null>(null);
+  const stickyTop = useStickyRailTop(asideRef, {
+    stickyTopPx: STICKY_TOP_PX,
+    bottomGapPx: STICKY_BOTTOM_GAP_PX
+  });
+
+  const itemMotion = (index: number) =>
+    reducedMotion
+      ? {}
+      : {
+          initial: { opacity: 0, y: 8 },
+          animate: { opacity: 1, y: 0 },
+          transition: {
+            duration: MOTION_DURATION.reveal,
+            delay: index * 0.04,
+            ease: MOTION_EASE
+          }
+        };
+
   return (
     <aside
+      ref={asideRef}
       aria-label="Personal workspace"
-      className="w-[18.25rem] shrink-0 space-y-4"
+      style={{ top: `${stickyTop}px` }}
+      className="w-[19.5rem] xl:w-[21rem] shrink-0 space-y-3 min-[1160px]:sticky min-[1160px]:self-start"
     >
-      <ContinueReadingModule
-        item={continueReadingItem}
-        isAuthenticated={isAuthenticated}
-        isLoading={progressLoading}
-        isError={progressError}
-        onRetry={onRetryProgress}
-        onRequireAuth={() => onRequireAuth("/", "Sign in to track your reading progress.")}
-      />
+      <motion.div {...itemMotion(0)}>
+        <ContinueReadingModule
+          item={continueReadingItem}
+          isAuthenticated={isAuthenticated}
+          isLoading={progressLoading}
+          isError={progressError}
+          onRetry={onRetryProgress}
+          onRequireAuth={() => onRequireAuth("/", "Sign in to track your reading progress.")}
+        />
+      </motion.div>
 
-      <DraftModule
-        draft={latestDraft}
-        isAuthenticated={isAuthenticated}
-        isLoading={draftsLoading}
-        isError={draftsError}
-        onRetry={onRetryDrafts}
-        onRequireAuth={onRequireAuth}
-      />
+      <motion.div {...itemMotion(1)}>
+        <LearningPulseModule
+          isAuthenticated={isAuthenticated}
+          dueCardsCount={dueCardsCount}
+          totalCardsCount={totalCardsCount}
+          highlightsCount={highlightsCount}
+          savedCount={savedCount}
+          isLoading={learningLoading}
+          onRequireAuth={onRequireAuth}
+        />
+      </motion.div>
 
-      <section
-        aria-label="Quick tools"
-        className="rounded-lg border border-subtle bg-surface p-3"
-      >
-        <h2 className="px-1 text-xs font-semibold text-content-muted">Workspace</h2>
-        <div className="mt-2 grid gap-1">
-          {isAuthenticated ? (
-            <Link
-              to="/library"
-              className="group flex h-9 items-center justify-between rounded-md px-2.5 text-xs font-medium text-content-secondary transition-colors hover:bg-surface-hover hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Bookmark className="h-3.5 w-3.5 text-content-muted group-hover:text-content-accent" aria-hidden="true" />
-                Open Library
-              </span>
-              <ArrowUpRight className="h-3.5 w-3.5 text-content-muted opacity-0 transition-opacity group-hover:opacity-100" aria-hidden="true" />
-            </Link>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onRequireAuth("/library", "Sign in to open your saved library.")}
-              className="group flex h-9 w-full items-center justify-between rounded-md px-2.5 text-left text-xs font-medium text-content-secondary transition-colors hover:bg-surface-hover hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Bookmark className="h-3.5 w-3.5 text-content-muted group-hover:text-content-accent" aria-hidden="true" />
-                Open Library
-              </span>
-              <ArrowUpRight className="h-3.5 w-3.5 text-content-muted opacity-0 transition-opacity group-hover:opacity-100" aria-hidden="true" />
-            </button>
-          )}
+      <motion.div {...itemMotion(2)}>
+        <DraftModule
+          draft={latestDraft}
+          activeSynthesis={activeSynthesis}
+          isAuthenticated={isAuthenticated}
+          isLoading={draftsLoading}
+          isError={draftsError}
+          onRetry={onRetryDrafts}
+          onRequireAuth={onRequireAuth}
+        />
+      </motion.div>
 
-          {isAuthenticated ? (
-            <Link
-              to="/write?mode=log"
-              className="group flex h-9 items-center justify-between rounded-md px-2.5 text-xs font-medium text-content-secondary transition-colors hover:bg-surface-hover hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            >
-              <span className="inline-flex items-center gap-2">
-                <PenLine className="h-3.5 w-3.5 text-content-muted group-hover:text-content-accent" aria-hidden="true" />
-                Write a learning log
-              </span>
-              <ArrowUpRight className="h-3.5 w-3.5 text-content-muted opacity-0 transition-opacity group-hover:opacity-100" aria-hidden="true" />
-            </Link>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onRequireAuth("/write?mode=log", "Sign in to write a learning log.")}
-              className="group flex h-9 w-full items-center justify-between rounded-md px-2.5 text-left text-xs font-medium text-content-secondary transition-colors hover:bg-surface-hover hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            >
-              <span className="inline-flex items-center gap-2">
-                <PenLine className="h-3.5 w-3.5 text-content-muted group-hover:text-content-accent" aria-hidden="true" />
-                Write a learning log
-              </span>
-              <ArrowUpRight className="h-3.5 w-3.5 text-content-muted opacity-0 transition-opacity group-hover:opacity-100" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      </section>
+      <motion.div {...itemMotion(3)}>
+        <ReadingQueueModule
+          title={readingQueueMode === "queue" ? "Saved queue" : "Top reads"}
+          mode={readingQueueMode}
+          articles={readingQueueArticles}
+          isLoading={readingQueueLoading}
+        />
+      </motion.div>
+
+      <motion.div {...itemMotion(4)}>
+        <TrendingTopicsModule
+          tags={trendingTags}
+          fallbackTagNames={fallbackTagNames}
+          isLoading={tagsLoading}
+        />
+      </motion.div>
     </aside>
   );
 };
 
-export const CompactPersonalStrip = ({
+export const CompactContinueReadingStrip = ({
   continueReadingItem,
-  latestDraft,
   isAuthenticated,
   progressLoading,
   progressError,
   onRetryProgress,
-  draftsLoading,
-  draftsError,
-  onRetryDrafts,
   onRequireAuth
 }: PersonalWorkspaceProps) => {
   return (
-    <section aria-label="Personal workspace" className="space-y-2.5">
+    <section aria-label="Continue reading shortcut">
       <ContinueReadingModule
         item={continueReadingItem}
         isAuthenticated={isAuthenticated}
@@ -136,96 +164,66 @@ export const CompactPersonalStrip = ({
         onRequireAuth={() => onRequireAuth("/", "Sign in to track your reading progress.")}
         compact
       />
-
-      <div
-        aria-label="Personal tools"
-        className="flex flex-wrap items-center gap-2 rounded-lg border border-subtle bg-surface px-3 py-2"
-      >
-        {draftsLoading ? (
-          <div className="h-7 w-36 animate-pulse rounded-sm bg-surface-subtle" />
-        ) : draftsError ? (
-          <button
-            type="button"
-            onClick={onRetryDrafts}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-subtle bg-surface-subtle px-2.5 text-xs font-medium text-content-accent hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          >
-            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Retry drafts</span>
-          </button>
-        ) : isAuthenticated && latestDraft ? (
-          <>
-            <Link
-              to={latestDraft.editHref}
-              className="inline-flex h-8 max-w-full items-center gap-1.5 rounded-md border border-subtle bg-surface-subtle px-2.5 text-xs font-medium text-content-primary transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            >
-              <FileText className="h-3.5 w-3.5 shrink-0 text-content-accent" aria-hidden="true" />
-              <span className="truncate max-w-[13rem]">Continue draft: {latestDraft.title}</span>
-            </Link>
-            <Link
-              to="/studio?tab=drafts"
-              className="inline-flex h-8 items-center rounded-md px-2 text-xs font-medium text-content-muted transition-colors hover:bg-surface-hover hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            >
-              All drafts
-            </Link>
-          </>
-        ) : isAuthenticated ? (
-          <Link
-            to="/write?mode=article"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-subtle bg-surface-subtle px-2.5 text-xs font-medium text-content-primary transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          >
-            <FileText className="h-3.5 w-3.5 text-content-accent" aria-hidden="true" />
-            <span>Start a draft</span>
-          </Link>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onRequireAuth("/write?mode=article", "Sign in to start an article draft.")}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-subtle bg-surface-subtle px-2.5 text-xs font-medium text-content-primary transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          >
-            <FileText className="h-3.5 w-3.5 text-content-accent" aria-hidden="true" />
-            <span>Start a draft</span>
-          </button>
-        )}
-
-        {isAuthenticated ? (
-          <Link
-            to="/library"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-content-secondary transition-colors hover:bg-surface-hover hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          >
-            <Bookmark className="h-3.5 w-3.5 text-content-muted" aria-hidden="true" />
-            <span>Open Library</span>
-          </Link>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onRequireAuth("/library", "Sign in to open your saved library.")}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-content-secondary transition-colors hover:bg-surface-hover hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          >
-            <Bookmark className="h-3.5 w-3.5 text-content-muted" aria-hidden="true" />
-            <span>Open Library</span>
-          </button>
-        )}
-
-        {isAuthenticated ? (
-          <Link
-            to="/write?mode=log"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-content-secondary transition-colors hover:bg-surface-hover hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          >
-            <PenLine className="h-3.5 w-3.5 text-content-muted" aria-hidden="true" />
-            <span>Write a learning log</span>
-          </Link>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onRequireAuth("/write?mode=log", "Sign in to write a learning log.")}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-content-secondary transition-colors hover:bg-surface-hover hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-          >
-            <PenLine className="h-3.5 w-3.5 text-content-muted" aria-hidden="true" />
-            <span>Write a learning log</span>
-          </button>
-        )}
-      </div>
     </section>
   );
 };
 
+export const CompactWorkspaceFooter = ({
+  latestDraft,
+  activeSynthesis,
+  dueCardsCount,
+  totalCardsCount,
+  highlightsCount,
+  savedCount,
+  learningLoading,
+  readingQueueArticles,
+  readingQueueMode,
+  readingQueueLoading,
+  trendingTags,
+  fallbackTagNames,
+  tagsLoading,
+  isAuthenticated,
+  draftsLoading,
+  draftsError,
+  onRetryDrafts,
+  onRequireAuth
+}: PersonalWorkspaceProps) => {
+  return (
+    <section aria-label="Today workspace and discovery" className="space-y-4 pt-3">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <LearningPulseModule
+          isAuthenticated={isAuthenticated}
+          dueCardsCount={dueCardsCount}
+          totalCardsCount={totalCardsCount}
+          highlightsCount={highlightsCount}
+          savedCount={savedCount}
+          isLoading={learningLoading}
+          onRequireAuth={onRequireAuth}
+        />
+
+        <DraftModule
+          draft={latestDraft}
+          activeSynthesis={activeSynthesis}
+          isAuthenticated={isAuthenticated}
+          isLoading={draftsLoading}
+          isError={draftsError}
+          onRetry={onRetryDrafts}
+          onRequireAuth={onRequireAuth}
+        />
+
+        <ReadingQueueModule
+          title={readingQueueMode === "queue" ? "Saved queue" : "Top reads"}
+          mode={readingQueueMode}
+          articles={readingQueueArticles}
+          isLoading={readingQueueLoading}
+        />
+
+        <TrendingTopicsModule
+          tags={trendingTags}
+          fallbackTagNames={fallbackTagNames}
+          isLoading={tagsLoading}
+        />
+      </div>
+    </section>
+  );
+};

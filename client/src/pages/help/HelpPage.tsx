@@ -14,7 +14,8 @@ import {
   useReducedMotionPreference
 } from "../../motion/system";
 import { cn } from "../../utils/cn";
-import { useAppSelector } from "../../app/hooks";
+import { useAppDispatch, useAppSelector } from "../../app/hooks";
+import { openWhatsNew } from "../../features/ui/uiSlice";
 import { useCreateContactSubmissionMutation, type ContactPriority, type ContactSubmissionType } from "../../features/contact/contactApi";
 import { getErrorMessage } from "../../utils/errors";
 
@@ -75,6 +76,7 @@ const typeByMode: Record<SupportMode, ContactSubmissionType> = {
 };
 
 export default function HelpPage() {
+  const dispatch = useAppDispatch();
   const [query, setQuery] = useState("");
   const [openFaq, setOpenFaq] = useState(0);
   const [supportMode, setSupportMode] = useState<SupportMode | null>(null);
@@ -88,9 +90,21 @@ export default function HelpPage() {
   }, [query]);
 
   return (
-    <div className="mx-auto max-w-6xl space-y-8 pb-10">
+    <div className="app-fluid-page mx-auto w-full space-y-8 pb-10">
       <section className="rounded-2xl border border-ink-200 bg-white p-5 shadow-panel dark:border-ink-800 dark:bg-ink-900/70 sm:p-7">
-        <p className="text-sm font-semibold uppercase tracking-[0.16em] text-accent-700 dark:text-accent-300">Help Center</p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm font-semibold uppercase tracking-[0.16em] text-accent-700 dark:text-accent-300">Help Center</p>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => dispatch(openWhatsNew())}
+            className="gap-1.5 rounded-full"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-content-accent" aria-hidden="true" />
+            What&apos;s New
+          </Button>
+        </div>
         <div className="mt-3 grid gap-5 lg:grid-cols-[1fr_24rem] lg:items-end">
           <div>
             <h1 className="text-4xl font-semibold tracking-normal text-ink-950 dark:text-ink-50 sm:text-5xl">Learn how to use Upwrite.</h1>

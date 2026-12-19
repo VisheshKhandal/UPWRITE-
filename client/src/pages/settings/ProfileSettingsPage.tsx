@@ -1,20 +1,39 @@
-import { FormEvent, ReactNode, useEffect, useMemo, useState } from "react";
-import { motion } from "framer-motion";
-import { Download, KeyRound, Laptop, Lock, RefreshCcw, ShieldCheck, Trash2 } from "lucide-react";
-import { useLocation, useNavigate } from "react-router-dom";
-import { useAppDispatch, useAppSelector } from "../../app/hooks";
+import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  MOTION_DURATION,
-  MOTION_EASE,
-  setGuestReducedMotionPreference,
-  useReducedMotionPreference
-} from "../../motion/system";
+  Activity,
+  AtSign,
+  CheckCircle2,
+  Copy,
+  Download,
+  ExternalLink,
+  KeyRound,
+  Laptop,
+  Lock,
+  Mail,
+  Palette,
+  RefreshCcw,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  UserRound
+} from "lucide-react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useAppDispatch, useAppSelector } from "../../app/hooks";
+import { AppearanceCustomizer } from "../../components/settings/AppearanceCustomizer";
+import { AppearanceLivePreview } from "../../components/settings/AppearanceLivePreview";
+import { PortfolioSettingsSection } from "../../components/settings/PortfolioSettingsSection";
+import {
+  SegmentedControl,
+  SettingsRow,
+  SettingsSection,
+  SettingsToggle
+} from "../../components/settings/SettingsPrimitives";
 import { UploadDropzone } from "../../components/common/UploadDropzone";
+import { Avatar } from "../../components/ui/Avatar";
 import { Button } from "../../components/ui/Button";
-import { Card } from "../../components/ui/Card";
 import { Input } from "../../components/ui/Input";
 import { Textarea } from "../../components/ui/Textarea";
-import { Tabs } from "../../components/ui/Tabs";
 import { useLogoutAllMutation } from "../../features/auth/authApi";
 import { logout, setCurrentUser } from "../../features/auth/authSlice";
 import {
@@ -22,8 +41,8 @@ import {
   useDisableTwoFactorMutation,
   useEnableTwoFactorMutation,
   useRegenerateBackupCodesMutation,
-  useResetAppearanceMutation,
   useResendVerificationMutation,
+  useResetAppearanceMutation,
   useRevokeSessionMutation,
   useSettingsOverviewQuery,
   useStartTwoFactorMutation,
@@ -35,102 +54,201 @@ import {
 import { useUpdateProfileMutation } from "../../features/profiles/profilesApi";
 import { pushToast, setTheme } from "../../features/ui/uiSlice";
 import { useUploadImageMutation } from "../../features/uploads/uploadsApi";
+import { ModalDialog } from "../../motion/overlays";
+import { useReducedMotionPreference } from "../../motion/system";
 import { baseApi } from "../../services/baseApi";
 import type { AppearanceSettings, PrivacySettings } from "../../types/models";
+import {
+  applyAppearanceToDocument,
+  resolveEffectiveAppearance,
+  triggerThemeTransition,
+  writeCachedAppearance
+} from "../../utils/appearance";
+import { cn } from "../../utils/cn";
 import { getErrorMessage } from "../../utils/errors";
 import { formatDate } from "../../utils/formatDate";
 import { clearUserScopedStorage } from "../../utils/userLocalData";
 
-type SettingsSection = "profile" | "account" | "appearance" | "security";
+type SettingsTabId = "profile" | "appearance" | "account" | "security";
+type PendingConfirmAction = "reset_appearance" | "logout_all" | "delete_account" | null;
 
-const appearanceDefaults: AppearanceSettings = {
-  theme: "dark",
-  fontSize: "medium",
-  readingWidth: "comfortable",
-  reduceMotion: false,
-  highContrast: false,
-  compactLayout: false,
-  showReadingTime: true,
-  showViewCounts: true,
-  showLikeCounts: true,
-  showAuthorStats: true,
-  language: "en",
-  autoSaveInterval: "1m",
-  focusWritingMode: false
-};
+const SETTINGS_TABS: readonly {
+  id: SettingsTabId;
+  label: string;
+  subtitle: string;
+  icon: typeof UserRound;
+}[] = [
+  { id: "profile", label: "Profile", subtitle: "Public identity, bio, skills & links", icon: UserRound },
+  { id: "appearance", label: "Appearance", subtitle: "Themes, color palettes, accents & typography", icon: Palette },
+  { id: "account", label: "Account", subtitle: "Verification, privacy & data exports", icon: AtSign },
+  { id: "security", label: "Security", subtitle: "Password, active sessions, 2FA & activity", icon: ShieldCheck }
+];
 
-const privacyDefaults: PrivacySettings = {
-  profileVisibility: "public",
-  showEmail: false,
-  showJoinDate: true,
-  showSocialLinks: true
-};
-
-const strengthLabel = (password: string) => {
-  let score = 0;
-  if (password.length >= 8) score += 1;
-  if (password.length >= 12) score += 1;
-  if (/[A-Z]/.test(password) && /[a-z]/.test(password)) score += 1;
-  if (/\d/.test(password)) score += 1;
-  if (/[^A-Za-z0-9]/.test(password)) score += 1;
-  return score <= 2 ? "Weak" : score === 3 ? "Medium" : score === 4 ? "Strong" : "Very Strong";
-};
-
-const settingLabel: Record<string, string> = {
-  login_success: "Successful login",
-  login_failed: "Failed login",
-  password_changed: "Password changed",
-  two_factor_enabled: "Two-factor enabled",
-  two_factor_disabled: "Two-factor disabled",
+const SECURITY_EVENT_LABELS: Record<string, string> = {
+  login_success: "Signed in",
+  login_failed: "Failed sign-in attempt",
+  password_changed: "Password updated",
+  two_factor_enabled: "Two-factor authentication enabled",
+  two_factor_disabled: "Two-factor authentication disabled",
   backup_codes_regenerated: "Backup codes regenerated",
-  new_device_login: "New device login",
-  unusual_location_login: "Unusual location login",
-  multiple_failed_attempts: "Multiple failed attempts",
-  session_revoked: "Session logged out",
+  new_device_login: "Sign-in from new device",
+  unusual_location_login: "Sign-in from unusual location",
+  multiple_failed_attempts: "Multiple failed sign-in attempts",
+  session_revoked: "Device session signed out",
+  account_deletion_requested: "Account deletion requested",
   data_export_requested: "Data export requested",
   verification_email_sent: "Verification email sent"
 };
 
-function SettingRow({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-3 rounded-lg border border-ink-200 bg-white p-4 dark:border-ink-800 dark:bg-ink-900 sm:flex-row sm:items-center sm:justify-between">
-      <div className="min-w-0">
-        <p className="font-medium text-ink-950 dark:text-ink-50">{title}</p>
-        {description ? <p className="mt-1 text-sm leading-6 text-ink-600 dark:text-ink-400">{description}</p> : null}
-      </div>
-      <div className="shrink-0">{children}</div>
-    </div>
-  );
-}
+const isSettingsTabId = (value: string | null | undefined): value is SettingsTabId =>
+  value === "profile" || value === "appearance" || value === "account" || value === "security";
 
-function Toggle({ checked, onChange, disabled }: { checked: boolean; onChange: (checked: boolean) => void; disabled?: boolean }) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={`h-6 w-11 rounded-full p-1 transition-colors disabled:opacity-60 ${checked ? "bg-ink-950 dark:bg-ink-100" : "bg-ink-300 dark:bg-ink-700"}`}
-      aria-pressed={checked}
-    >
-      <span className={`block h-4 w-4 rounded-full bg-white transition-transform dark:bg-ink-950 ${checked ? "translate-x-5" : ""}`} />
-    </button>
-  );
-}
+const parseTags = (raw: string): string[] =>
+  raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
 
 export default function ProfileSettingsPage() {
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
   const location = useLocation();
-  const currentTheme = useAppSelector((state) => state.ui.theme);
-  const user = useAppSelector((state) => state.auth.user);
-  const token = useAppSelector((state) => state.auth.accessToken);
   const reducedMotion = useReducedMotionPreference();
-  const { data: overview, isLoading: overviewLoading, isError: overviewError } = useSettingsOverviewQuery(undefined, { skip: !token });
-  const effectiveUser = overview?.user ?? user;
-  const appearance = { ...appearanceDefaults, ...effectiveUser?.appearanceSettings, theme: currentTheme };
-  const privacy = { ...privacyDefaults, ...effectiveUser?.privacySettings };
 
-  const [activeSection, setActiveSection] = useState<SettingsSection>("profile");
+  const authUser = useAppSelector((state) => state.auth.user);
+  const token = useAppSelector((state) => state.auth.accessToken);
+  const theme = useAppSelector((state) => state.ui.theme);
+
+  const { data: overview, isLoading: overviewLoading, isError: overviewError } = useSettingsOverviewQuery(undefined, {
+    skip: !token
+  });
+
+  const effectiveUser = overview?.user ?? authUser;
+  const activeTabParam = useMemo(() => new URLSearchParams(location.search).get("tab"), [location.search]);
+  const initialStateTab = (location.state as { tab?: string } | null)?.tab;
+  const [tab, setTab] = useState<SettingsTabId>(() => {
+    if (isSettingsTabId(activeTabParam)) return activeTabParam;
+    if (isSettingsTabId(initialStateTab)) return initialStateTab;
+    return "profile";
+  });
+  const [warmTabs, setWarmTabs] = useState<Set<SettingsTabId>>(() => new Set([tab]));
+  const prevTabRef = useRef<SettingsTabId>(tab);
+  const tabDirectionRef = useRef<1 | -1>(1);
+  const panelStageRef = useRef<HTMLDivElement | null>(null);
+  const asideStageRef = useRef<HTMLElement | null>(null);
+  const tabNavRef = useRef<HTMLElement | null>(null);
+  const tabButtonRefs = useRef<Partial<Record<SettingsTabId, HTMLButtonElement | null>>>({});
+  const [tabPill, setTabPill] = useState<{ left: number; width: number; ready: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false
+  });
+
+  useEffect(() => {
+    if (isSettingsTabId(activeTabParam) && activeTabParam !== prevTabRef.current) {
+      const prevIdx = SETTINGS_TABS.findIndex((item) => item.id === prevTabRef.current);
+      const nextIdx = SETTINGS_TABS.findIndex((item) => item.id === activeTabParam);
+      tabDirectionRef.current = nextIdx >= prevIdx ? 1 : -1;
+      prevTabRef.current = activeTabParam;
+      setWarmTabs((prev) => (prev.has(activeTabParam) ? prev : new Set(prev).add(activeTabParam)));
+      setTab(activeTabParam);
+    }
+  }, [activeTabParam]);
+
+  // Pre-warm remaining settings panels during idle time so switching tabs is instant with zero mount lag.
+  useEffect(() => {
+    const warmAll = () => {
+      setWarmTabs((prev) =>
+        prev.size === SETTINGS_TABS.length ? prev : new Set(SETTINGS_TABS.map((item) => item.id))
+      );
+    };
+    const idleApi = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof idleApi.requestIdleCallback === "function") {
+      const idleId = idleApi.requestIdleCallback(warmAll, { timeout: 600 });
+      return () => idleApi.cancelIdleCallback?.(idleId);
+    }
+    const timer = window.setTimeout(warmAll, 240);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const handleTabChange = useCallback(
+    (nextTab: SettingsTabId) => {
+      if (nextTab === prevTabRef.current) return;
+      const prevIdx = SETTINGS_TABS.findIndex((item) => item.id === prevTabRef.current);
+      const nextIdx = SETTINGS_TABS.findIndex((item) => item.id === nextTab);
+      tabDirectionRef.current = nextIdx >= prevIdx ? 1 : -1;
+      prevTabRef.current = nextTab;
+
+      setWarmTabs((prev) => (prev.has(nextTab) ? prev : new Set(prev).add(nextTab)));
+      setTab(nextTab);
+
+      if (typeof window !== "undefined") {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set("tab", nextTab);
+        window.history.replaceState(window.history.state, "", `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+      }
+    },
+    []
+  );
+
+  useLayoutEffect(() => {
+    const syncPill = () => {
+      const button = tabButtonRefs.current[tab];
+      if (!button) return;
+      setTabPill({ left: button.offsetLeft, width: button.offsetWidth, ready: true });
+    };
+    syncPill();
+
+    const navEl = tabNavRef.current;
+    if (!navEl || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncPill);
+    observer.observe(navEl);
+    return () => observer.disconnect();
+  }, [tab]);
+
+  const didMountTabAnimRef = useRef(false);
+  useLayoutEffect(() => {
+    if (!didMountTabAnimRef.current) {
+      didMountTabAnimRef.current = true;
+      return;
+    }
+    if (reducedMotion) return;
+
+    const offset = tabDirectionRef.current * 18;
+    const keyframes: Keyframe[] = [
+      { opacity: 0.15, transform: `translate3d(${offset}px, 0, 0)` },
+      { opacity: 1, transform: "translate3d(0, 0, 0)" }
+    ];
+    const timing: KeyframeAnimationOptions = {
+      duration: 220,
+      easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      fill: "none"
+    };
+
+    const animations: Animation[] = [];
+    if (panelStageRef.current && typeof panelStageRef.current.animate === "function") {
+      animations.push(panelStageRef.current.animate(keyframes, timing));
+    }
+    if (asideStageRef.current && typeof asideStageRef.current.animate === "function") {
+      animations.push(
+        asideStageRef.current.animate(
+          [
+            { opacity: 0.25, transform: `translate3d(${offset * 0.65}px, 0, 0)` },
+            { opacity: 1, transform: "translate3d(0, 0, 0)" }
+          ],
+          timing
+        )
+      );
+    }
+
+    return () => {
+      animations.forEach((anim) => anim.cancel());
+    };
+  }, [tab, reducedMotion]);
+
   const [updateProfile, updateState] = useUpdateProfileMutation();
   const [logoutAll, logoutAllState] = useLogoutAllMutation();
   const [uploadImage, uploadState] = useUploadImageMutation();
@@ -147,61 +265,108 @@ export default function ProfileSettingsPage() {
   const [resendVerification, resendState] = useResendVerificationMutation();
   const [deleteAccount, deleteState] = useDeleteAccountMutation();
 
-  const [form, setForm] = useState({
-    name: effectiveUser?.name ?? "",
-    bio: effectiveUser?.bio ?? "",
-    skills: effectiveUser?.skills?.join(", ") ?? "",
-    interests: effectiveUser?.interests?.join(", ") ?? "",
-    website: effectiveUser?.socialLinks?.website ?? "",
-    github: effectiveUser?.socialLinks?.github ?? "",
-    linkedin: effectiveUser?.socialLinks?.linkedin ?? "",
-    twitter: effectiveUser?.socialLinks?.twitter ?? ""
+  const [profileForm, setProfileForm] = useState({
+    name: "",
+    bio: "",
+    skills: "",
+    interests: "",
+    website: "",
+    twitter: "",
+    linkedin: "",
+    github: ""
   });
-  const [passwordForm, setPasswordForm] = useState({ currentPassword: "", newPassword: "", confirmPassword: "" });
+  const [passwordForm, setPasswordForm] = useState({
+    currentPassword: "",
+    newPassword: "",
+    confirmPassword: ""
+  });
   const [twoFactorSetup, setTwoFactorSetup] = useState<{ secret: string; otpauthUrl: string } | null>(null);
   const [twoFactorCode, setTwoFactorCode] = useState("");
   const [backupCodes, setBackupCodes] = useState<string[]>([]);
   const [passwordConfirm, setPasswordConfirm] = useState("");
-  const [recoveryEmail, setRecoveryEmail] = useState(effectiveUser?.securitySettings?.recoveryEmail ?? "");
+  const [recoveryEmail, setRecoveryEmail] = useState("");
   const [deleteForm, setDeleteForm] = useState({ password: "", confirmation: "" });
+  const [confirmModal, setConfirmModal] = useState<PendingConfirmAction>(null);
+  const [optimisticAppearance, setOptimisticAppearance] = useState<Partial<AppearanceSettings> | null>(null);
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.matchMedia("(prefers-color-scheme: dark)").matches : true
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => setSystemPrefersDark(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
 
   useEffect(() => {
     if (overview?.user) {
       dispatch(setCurrentUser(overview.user));
-      setRecoveryEmail(overview.user.securitySettings?.recoveryEmail ?? "");
     }
   }, [dispatch, overview?.user]);
 
   useEffect(() => {
-    const section = new URLSearchParams(location.search).get("section");
-    if (section === "appearance" || section === "security" || section === "account" || section === "profile") {
-      setActiveSection(section);
-    }
-  }, [location.search]);
-
-  const settingsTabs = [
-    { value: "profile", label: "Profile" },
-    { value: "account", label: "Account" },
-    { value: "appearance", label: "Appearance" },
-    { value: "security", label: "Security" }
-  ] as const;
-
-  const list = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
-  const saveUser = (updated: typeof effectiveUser) => {
-    if (updated) dispatch(setCurrentUser(updated));
-  };
-  const toastError = (error: unknown, fallback: string) => dispatch(pushToast({ title: getErrorMessage(error, fallback), tone: "error" }));
-
-  const onSubmit = async (event: FormEvent) => {
-    event.preventDefault();
     if (!effectiveUser) return;
+    setProfileForm({
+      name: effectiveUser.name ?? "",
+      bio: effectiveUser.bio ?? "",
+      skills: effectiveUser.skills?.join(", ") ?? "",
+      interests: effectiveUser.interests?.join(", ") ?? "",
+      website: effectiveUser.socialLinks?.website ?? "",
+      twitter: effectiveUser.socialLinks?.twitter ?? "",
+      linkedin: effectiveUser.socialLinks?.linkedin ?? "",
+      github: effectiveUser.socialLinks?.github ?? ""
+    });
+    setRecoveryEmail(effectiveUser.securitySettings?.recoveryEmail ?? "");
+  }, [effectiveUser]);
+
+  const appearance = useMemo(
+    () =>
+      resolveEffectiveAppearance({
+        ...(effectiveUser?.appearanceSettings ?? {}),
+        ...(optimisticAppearance ?? {}),
+        theme
+      }),
+    [effectiveUser?.appearanceSettings, optimisticAppearance, theme]
+  );
+
+  const resolvedDark = appearance.theme === "system" ? systemPrefersDark : appearance.theme === "dark";
+
+  const privacy = useMemo<PrivacySettings>(
+    () => ({
+      profileVisibility: effectiveUser?.privacySettings?.profileVisibility ?? "public",
+      showEmail: effectiveUser?.privacySettings?.showEmail ?? false,
+      showJoinDate: effectiveUser?.privacySettings?.showJoinDate ?? true,
+      showSocialLinks: effectiveUser?.privacySettings?.showSocialLinks ?? true
+    }),
+    [effectiveUser?.privacySettings]
+  );
+
+  const saveUser = useCallback((updated: typeof effectiveUser) => {
+    if (updated) dispatch(setCurrentUser(updated));
+  }, [dispatch]);
+
+  const toastError = useCallback(
+    (error: unknown, fallback: string) => dispatch(pushToast({ title: getErrorMessage(error, fallback), tone: "error" })),
+    [dispatch]
+  );
+
+  const handleSaveProfile = async (event: FormEvent) => {
+    event.preventDefault();
     try {
       const updated = await updateProfile({
-        name: form.name,
-        bio: form.bio,
-        skills: list(form.skills),
-        interests: list(form.interests),
-        socialLinks: { website: form.website, github: form.github, linkedin: form.linkedin, twitter: form.twitter }
+        name: profileForm.name,
+        bio: profileForm.bio,
+        skills: parseTags(profileForm.skills),
+        interests: parseTags(profileForm.interests),
+        socialLinks: {
+          website: profileForm.website,
+          twitter: profileForm.twitter,
+          linkedin: profileForm.linkedin,
+          github: profileForm.github
+        }
       }).unwrap();
       saveUser({ ...effectiveUser, ...updated });
       dispatch(pushToast({ title: "Profile updated", tone: "success" }));
@@ -210,68 +375,105 @@ export default function ProfileSettingsPage() {
     }
   };
 
-  const onAvatar = async (file: File) => {
+  const handleAvatarUpload = async (file: File) => {
     try {
-      await uploadImage({ file, context: "avatar" }).unwrap();
+      const result = await uploadImage({ file, context: "avatar" }).unwrap();
+      if (effectiveUser && result?.url) {
+        saveUser({
+          ...effectiveUser,
+          avatar: { ...(effectiveUser.avatar ?? {}), url: result.url, secureUrl: result.url }
+        });
+      }
       dispatch(pushToast({ title: "Avatar uploaded", tone: "success" }));
     } catch (error) {
       toastError(error, "Avatar upload failed");
     }
   };
 
-  const patchAppearance = async (patch: Partial<AppearanceSettings>) => {
-    const previousUser = effectiveUser;
-    if (typeof patch.reduceMotion === "boolean") {
-      setGuestReducedMotionPreference(patch.reduceMotion);
-    }
-    if (patch.theme) {
-      if (typeof document !== "undefined" && !reducedMotion && patch.reduceMotion !== true) {
-        document.documentElement.dataset.themeTransitioning = "true";
-        window.setTimeout(() => {
-          delete document.documentElement.dataset.themeTransitioning;
-        }, 220);
+  const appearanceContextRef = useRef({ effectiveUser, optimisticAppearance, theme });
+  appearanceContextRef.current = { effectiveUser, optimisticAppearance, theme };
+
+  const handlePatchAppearance = useCallback(
+    async (patch: Partial<AppearanceSettings>) => {
+      const { effectiveUser: currentUser, optimisticAppearance: currentOptimistic, theme: currentTheme } =
+        appearanceContextRef.current;
+
+      const isColorOrThemeChange = Boolean(
+        patch.theme || patch.surfacePalette || patch.accentColor || patch.highContrast !== undefined
+      );
+      if (isColorOrThemeChange) {
+        triggerThemeTransition();
       }
-      dispatch(setTheme(patch.theme));
-    }
-    if (effectiveUser) {
-      saveUser({
-        ...effectiveUser,
-        appearanceSettings: {
-          ...appearance,
-          ...patch
-        }
+
+      const nextOptimistic = { ...(currentOptimistic ?? {}), ...patch };
+      setOptimisticAppearance(nextOptimistic);
+
+      if (patch.theme) {
+        dispatch(setTheme(patch.theme));
+      }
+
+      const previewMerged = resolveEffectiveAppearance({
+        ...(currentUser?.appearanceSettings ?? {}),
+        ...nextOptimistic,
+        theme: patch.theme ?? currentTheme
       });
-    }
+      applyAppearanceToDocument(previewMerged);
+      writeCachedAppearance(currentUser?._id, previewMerged);
+
+      try {
+        const updated = await updateAppearance(patch).unwrap();
+        setOptimisticAppearance(null);
+        saveUser(updated);
+        writeCachedAppearance(updated._id, resolveEffectiveAppearance(updated.appearanceSettings));
+      } catch (error) {
+        setOptimisticAppearance(null);
+        toastError(error, "Could not save appearance settings");
+      }
+    },
+    [dispatch, saveUser, toastError, updateAppearance]
+  );
+
+  const handleRequestResetAppearance = useCallback(() => {
+    setConfirmModal("reset_appearance");
+  }, []);
+
+  const handleConfirmResetAppearance = async () => {
+    setConfirmModal(null);
+    triggerThemeTransition();
     try {
-      const updated = await updateAppearance(patch).unwrap();
+      const updated = await resetAppearance().unwrap();
+      setOptimisticAppearance(null);
       saveUser(updated);
-      if (patch.theme) dispatch(setTheme(patch.theme));
-      dispatch(pushToast({ title: "Appearance saved", tone: "success" }));
+      const nextTheme = updated.appearanceSettings?.theme ?? "system";
+      dispatch(setTheme(nextTheme));
+      const resolved = resolveEffectiveAppearance(updated.appearanceSettings);
+      applyAppearanceToDocument(resolved);
+      writeCachedAppearance(updated._id, resolved);
+      dispatch(pushToast({ title: "Appearance reset to defaults", tone: "success" }));
     } catch (error) {
-      if (previousUser) saveUser(previousUser);
-      toastError(error, "Could not save appearance");
+      toastError(error, "Could not reset appearance");
     }
   };
 
-  const patchPrivacy = async (patch: Partial<PrivacySettings>) => {
+  const handlePatchPrivacy = async (patch: Partial<PrivacySettings>) => {
     try {
       const updated = await updatePrivacy(patch).unwrap();
       saveUser(updated);
-      dispatch(pushToast({ title: "Privacy saved", tone: "success" }));
+      dispatch(pushToast({ title: "Privacy updated", tone: "success" }));
     } catch (error) {
-      toastError(error, "Could not save privacy");
+      toastError(error, "Could not update privacy settings");
     }
   };
 
-  const onPassword = async (event: FormEvent) => {
+  const handleSavePassword = async (event: FormEvent) => {
     event.preventDefault();
     if (passwordForm.newPassword !== passwordForm.confirmPassword) {
-      dispatch(pushToast({ title: "Passwords do not match", tone: "error" }));
+      dispatch(pushToast({ title: "New passwords do not match", tone: "error" }));
       return;
     }
     try {
       await updatePassword(passwordForm).unwrap();
-      setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
+      clearUserScopedStorage();
       dispatch(logout());
       dispatch(baseApi.util.resetApiState());
       dispatch(pushToast({ title: "Password updated. Please sign in again.", tone: "success" }));
@@ -281,11 +483,38 @@ export default function ProfileSettingsPage() {
     }
   };
 
-  const exportData = async (format: "json" | "csv") => {
+  const handleConfirmLogoutAll = async () => {
+    setConfirmModal(null);
+    try {
+      await logoutAll().unwrap();
+      clearUserScopedStorage();
+      dispatch(logout());
+      dispatch(baseApi.util.resetApiState());
+      dispatch(pushToast({ title: "Signed out of all devices", tone: "success" }));
+      navigate("/login");
+    } catch (error) {
+      toastError(error, "Could not sign out of all devices");
+    }
+  };
+
+  const handleConfirmDeleteAccount = async () => {
+    setConfirmModal(null);
+    try {
+      await deleteAccount(deleteForm).unwrap();
+      clearUserScopedStorage();
+      dispatch(logout());
+      dispatch(baseApi.util.resetApiState());
+      dispatch(pushToast({ title: "Account permanently deleted", tone: "success" }));
+      navigate("/");
+    } catch (error) {
+      toastError(error, "Could not delete account");
+    }
+  };
+
+  const handleExportData = async (format: "json" | "csv") => {
     try {
       const response = await fetch(`/api/v1/settings/export?format=${format}`, {
-        headers: token ? { authorization: `Bearer ${token}` } : undefined,
-        credentials: "include"
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
       });
       if (!response.ok) throw new Error("Export failed");
       const blob = await response.blob();
@@ -301,311 +530,904 @@ export default function ProfileSettingsPage() {
     }
   };
 
-  const previewData = useMemo(
-    () => ({
-      name: form.name || effectiveUser?.name || "Creator Name",
-      bio: form.bio || effectiveUser?.bio || "Share your creative focus and what you build.",
-      skills: list(form.skills)
-    }),
-    [form, effectiveUser]
-  );
+  const handleCopyProfileUrl = async () => {
+    if (!effectiveUser) return;
+    const url = `${window.location.origin}/profile/${effectiveUser.username}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      dispatch(pushToast({ title: "Profile link copied", tone: "success" }));
+    } catch {
+      dispatch(pushToast({ title: url, tone: "info" }));
+    }
+  };
 
   if (!effectiveUser) return null;
 
+  const activeTabMeta = SETTINGS_TABS.find((item) => item.id === tab) ?? SETTINGS_TABS[0];
+  const avatarSrc = effectiveUser.avatar?.secureUrl ?? effectiveUser.avatar?.url;
+  const skillTags = parseTags(profileForm.skills);
+  const activeSessions = overview?.sessions ?? [];
+  const securityChecklist = [
+    { label: "Password protected", ok: true },
+    { label: "Email verified", ok: Boolean(effectiveUser.emailVerified) },
+    { label: "Two-factor auth", ok: Boolean(effectiveUser.securitySettings?.twoFactorEnabled) },
+    { label: "Recovery email set", ok: Boolean(effectiveUser.securitySettings?.recoveryEmail) }
+  ];
+
   return (
-    <div className="mx-auto max-w-6xl space-y-8">
-      <section className="space-y-3">
-        <p className="text-sm uppercase tracking-[0.16em] text-accent-700 dark:text-accent-300">Settings</p>
-        <h1 className="text-3xl font-semibold text-ink-950 dark:text-ink-50">Creator settings</h1>
-        <p className="max-w-3xl text-sm leading-7 text-ink-600 dark:text-ink-400">
-          Manage your profile, personalization, privacy, sessions, verification, and account protection.
-        </p>
-      </section>
+    <div className="app-fluid-page mx-auto w-full space-y-6">
+      {/* Structured Workspace Header & Category Switcher */}
+      <header className="surface rounded-xl p-5 sm:p-6">
+        <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-content-accent">
+              Workspace Settings
+            </p>
+            <h1 className="type-page-title mt-1 text-content-primary">{activeTabMeta.label}</h1>
+            <p className="mt-1 text-sm text-content-secondary">{activeTabMeta.subtitle}</p>
+          </div>
+          <Link
+            to={`/profile/${effectiveUser.username}`}
+            className="inline-flex w-fit items-center gap-1.5 rounded-md border border-subtle bg-surface-subtle px-3 py-1.5 text-xs font-medium text-content-secondary transition-colors hover:border-default hover:text-content-primary"
+          >
+            <span>View public profile</span>
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        </div>
 
-      {overviewLoading ? <Card className="h-24 animate-pulse bg-ink-100 dark:bg-ink-900" /> : null}
-      {overviewError ? <Card className="border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200">Settings could not be loaded. Saved changes will retry through the API.</Card> : null}
+        <nav
+          ref={tabNavRef}
+          aria-label="Settings sections"
+          className="relative mt-5 flex items-center gap-1.5 overflow-x-auto rounded-lg border border-subtle bg-surface-subtle p-1"
+        >
+          {tabPill.ready ? (
+            <span
+              aria-hidden="true"
+              style={{
+                width: `${tabPill.width}px`,
+                transform: `translate3d(${tabPill.left}px, 0, 0)`
+              }}
+              className={cn(
+                "pointer-events-none absolute left-0 top-1 bottom-1 rounded-md border border-subtle bg-surface shadow-panel will-change-transform",
+                reducedMotion
+                  ? "transition-none"
+                  : "transition-[transform,width] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+              )}
+            />
+          ) : null}
+          {SETTINGS_TABS.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                ref={(node) => {
+                  tabButtonRefs.current[item.id] = node;
+                }}
+                type="button"
+                aria-current={active ? "page" : undefined}
+                onClick={() => handleTabChange(item.id)}
+                className={cn(
+                  "relative z-10 inline-flex shrink-0 items-center gap-2 rounded-md border border-transparent px-3.5 py-2 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] sm:text-sm",
+                  active ? "text-content-primary" : "text-content-muted hover:text-content-primary",
+                  !tabPill.ready && active && "border-subtle bg-surface shadow-panel"
+                )}
+              >
+                <Icon
+                  className={cn("h-4 w-4 transition-colors duration-150", active ? "text-content-accent" : "text-content-muted")}
+                  aria-hidden="true"
+                />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </header>
 
-      <div className="grid gap-6 xl:grid-cols-[1.4fr_0.9fr]">
-        <div className="space-y-6">
-          <Card className="p-5">
-            <Tabs value={activeSection} onChange={setActiveSection} items={settingsTabs} />
-          </Card>
+      {overviewLoading ? (
+        <div className="surface h-20 animate-pulse rounded-xl" aria-label="Loading settings" />
+      ) : null}
 
-          <Card className="p-6">
-            <motion.div
-              key={activeSection}
-              initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: reducedMotion ? 0.08 : MOTION_DURATION.normal, ease: MOTION_EASE.out }}
-            >
-            {activeSection === "profile" ? (
-              <div className="space-y-5">
-                <div>
-                  <h2 className="text-xl font-semibold text-ink-950 dark:text-ink-50">Profile</h2>
-                  <p className="mt-2 text-sm text-ink-600 dark:text-ink-400">Update your creator bio, skills, and public links.</p>
-                </div>
-                <UploadDropzone label="Upload your avatar" onFile={onAvatar} loading={uploadState.isLoading} />
-                <form onSubmit={onSubmit} className="space-y-4">
-                  <Input label="Display name" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required minLength={2} maxLength={80} />
-                  <Textarea label="Bio" value={form.bio} onChange={(event) => setForm({ ...form, bio: event.target.value })} maxLength={280} />
-                  <Input label="Skills" value={form.skills} onChange={(event) => setForm({ ...form, skills: event.target.value })} />
-                  <Input label="Interests" value={form.interests} onChange={(event) => setForm({ ...form, interests: event.target.value })} />
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <Input label="Website" value={form.website} onChange={(event) => setForm({ ...form, website: event.target.value })} />
-                    <Input label="Twitter" value={form.twitter} onChange={(event) => setForm({ ...form, twitter: event.target.value })} />
-                    <Input label="LinkedIn" value={form.linkedin} onChange={(event) => setForm({ ...form, linkedin: event.target.value })} />
-                    <Input label="GitHub" value={form.github} onChange={(event) => setForm({ ...form, github: event.target.value })} />
-                  </div>
-                  <Button loading={updateState.isLoading}>Save profile</Button>
-                </form>
-              </div>
-            ) : null}
+      {overviewError ? (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-content-primary">
+          Some live account telemetry could not refresh right now. Visual and profile preferences remain editable.
+        </div>
+      ) : null}
 
-            {activeSection === "account" ? (
-              <div className="space-y-5">
-                <h2 className="text-xl font-semibold text-ink-950 dark:text-ink-50">Account</h2>
-                <div className="grid gap-4">
-                  <SettingRow title="Email" description={effectiveUser.email ?? "Not provided"}>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={`rounded-full px-3 py-1 text-xs font-semibold ${effectiveUser.emailVerified ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300" : "bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"}`}>
-                        {effectiveUser.emailVerified ? "Verified" : "Unverified"}
-                      </span>
-                      {!effectiveUser.emailVerified ? (
-                        <Button type="button" size="sm" variant="secondary" loading={resendState.isLoading} onClick={() => resendVerification().unwrap().then(() => dispatch(pushToast({ title: "Verification email queued", tone: "success" }))).catch((error) => toastError(error, "Could not resend verification"))}>
-                          Send verification email
-                        </Button>
-                      ) : null}
-                    </div>
-                  </SettingRow>
-                  <SettingRow title="Username" description={`@${effectiveUser.username}`}><span /></SettingRow>
-                  <SettingRow title="Join date" description={effectiveUser.createdAt ? formatDate(effectiveUser.createdAt) : "Unknown"}><span /></SettingRow>
-                  <SettingRow title="Profile URL" description={`${window.location.origin}/profile/${effectiveUser.username}`}><span /></SettingRow>
-                  <SettingRow title="Export your data" description="Download articles, posts, comments, bookmarks, and profile data.">
-                    <div className="flex gap-2">
-                      <Button type="button" variant="secondary" onClick={() => exportData("json")}><Download size={16} /> JSON</Button>
-                      <Button type="button" variant="secondary" onClick={() => exportData("csv")}><Download size={16} /> CSV</Button>
-                    </div>
-                  </SettingRow>
-                </div>
-              </div>
-            ) : null}
-
-            {activeSection === "appearance" ? (
-              <div className="space-y-6">
-                <div>
-                  <h2 className="text-xl font-semibold text-ink-950 dark:text-ink-50">Appearance</h2>
-                  <p className="mt-2 text-sm text-ink-600 dark:text-ink-400">Personalization saves to your account and follows you across devices.</p>
-                </div>
-                <SettingRow title="Theme" description="Use light, dark, or your operating system preference.">
-                  <Tabs value={appearance.theme} onChange={(theme) => patchAppearance({ theme })} items={[{ value: "system", label: "System" }, { value: "light", label: "Light" }, { value: "dark", label: "Dark" }]} />
-                </SettingRow>
-                <SettingRow title="Font size"><Tabs value={appearance.fontSize} onChange={(fontSize) => patchAppearance({ fontSize })} items={[{ value: "small", label: "Small" }, { value: "medium", label: "Medium" }, { value: "large", label: "Large" }, { value: "extra-large", label: "XL" }]} /></SettingRow>
-                <SettingRow title="Reading width"><Tabs value={appearance.readingWidth} onChange={(readingWidth) => patchAppearance({ readingWidth })} items={[{ value: "narrow", label: "Narrow" }, { value: "comfortable", label: "Comfort" }, { value: "wide", label: "Wide" }]} /></SettingRow>
-                {[
-                  ["Reduce motion", "Disable transitions, hover movement, and loading animation flourish.", "reduceMotion"],
-                  ["High contrast mode", "Increase legibility for text, surfaces, and controls.", "highContrast"],
-                  ["Compact layout", "Use denser spacing for repeated workflows.", "compactLayout"],
-                  ["Reading time", "Show reading time on articles and cards.", "showReadingTime"],
-                  ["View counts", "Show article view counters.", "showViewCounts"],
-                  ["Like counts", "Show likes across posts, articles, and comments.", "showLikeCounts"],
-                  ["Author statistics", "Show creator stats on profiles and reading pages.", "showAuthorStats"],
-                  ["Focus writing mode", "Hide sidebar and nonessential writing UI.", "focusWritingMode"]
-                ].map(([title, description, key]) => (
-                  <SettingRow key={key} title={title} description={description}>
-                    <Toggle checked={Boolean(appearance[key as keyof AppearanceSettings])} disabled={appearanceState.isLoading} onChange={(checked) => patchAppearance({ [key]: checked } as Partial<AppearanceSettings>)} />
-                  </SettingRow>
-                ))}
-                <SettingRow title="Language" description="Hindi is available now; more languages can be added without changing the settings model.">
-                  <Tabs value={appearance.language} onChange={(language) => patchAppearance({ language })} items={[{ value: "en", label: "English" }, { value: "hi", label: "Hindi" }]} />
-                </SettingRow>
-                <SettingRow title="Auto save" description="Choose how often drafts save while writing.">
-                  <Tabs value={appearance.autoSaveInterval} onChange={(autoSaveInterval) => patchAppearance({ autoSaveInterval })} items={[{ value: "30s", label: "30 sec" }, { value: "1m", label: "1 min" }, { value: "5m", label: "5 min" }, { value: "disabled", label: "Off" }]} />
-                </SettingRow>
-                <Button type="button" variant="secondary" loading={resetAppearanceState.isLoading} onClick={async () => {
-                  if (!window.confirm("Reset all appearance settings?")) return;
-                  try {
-                    const updated = await resetAppearance().unwrap();
-                    setGuestReducedMotionPreference(false);
-                    saveUser(updated);
-                    dispatch(setTheme(updated.appearanceSettings?.theme ?? "dark"));
-                    dispatch(pushToast({ title: "Appearance reset", tone: "success" }));
-                  } catch (error) {
-                    toastError(error, "Could not reset appearance");
-                  }
-                }}><RefreshCcw size={16} /> Reset appearance</Button>
-              </div>
-            ) : null}
-
-            {activeSection === "security" ? (
-              <div className="space-y-6">
-                <div>
-                  <h2 className="text-xl font-semibold text-ink-950 dark:text-ink-50">Security</h2>
-                  <p className="mt-2 text-sm text-ink-600 dark:text-ink-400">Control password, sessions, two-factor authentication, alerts, privacy, and deletion.</p>
-                </div>
-
-                <form onSubmit={onPassword} className="space-y-4 rounded-lg border border-ink-200 p-4 dark:border-ink-800">
-                  <div className="flex items-center gap-2 font-medium text-ink-950 dark:text-ink-50"><Lock size={18} /> Password management</div>
-                  <div className="grid gap-4 sm:grid-cols-3">
-                    <Input label="Current password" type="password" value={passwordForm.currentPassword} onChange={(event) => setPasswordForm({ ...passwordForm, currentPassword: event.target.value })} required />
-                    <Input label="New password" type="password" value={passwordForm.newPassword} onChange={(event) => setPasswordForm({ ...passwordForm, newPassword: event.target.value })} required />
-                    <Input label="Confirm password" type="password" value={passwordForm.confirmPassword} onChange={(event) => setPasswordForm({ ...passwordForm, confirmPassword: event.target.value })} required />
-                  </div>
-                  <div className="text-sm text-ink-600 dark:text-ink-400">Strength: <span className="font-semibold text-ink-950 dark:text-ink-50">{strengthLabel(passwordForm.newPassword)}</span></div>
-                  <Button loading={passwordState.isLoading}>Update password</Button>
-                </form>
-
-                <div className="space-y-3 rounded-lg border border-ink-200 p-4 dark:border-ink-800">
-                  <div className="flex items-center gap-2 font-medium text-ink-950 dark:text-ink-50"><Laptop size={18} /> Active sessions</div>
-                  {overview?.sessions.length ? overview.sessions.map((session) => (
-                    <SettingRow key={session.id} title={`${session.device} - ${session.browser}`} description={`${session.os} - ${session.location ?? "Location unavailable"} - Last active ${session.lastActiveAt ? formatDate(session.lastActiveAt) : "Unknown"}`}>
-                      {session.current ? <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">Current device</span> : <Button type="button" variant="secondary" loading={revokeSessionState.isLoading} onClick={() => revokeSession(session.id).unwrap().then(() => dispatch(pushToast({ title: "Session logged out", tone: "success" }))).catch((error) => toastError(error, "Could not log out session"))}>Log out</Button>}
-                    </SettingRow>
-                  )) : <p className="text-sm text-ink-500">No active sessions found.</p>}
-                  <Button type="button" variant="secondary" loading={logoutAllState.isLoading} onClick={async () => {
-                    if (!window.confirm("Log out every device?")) return;
-                    await logoutAll().unwrap();
-                    dispatch(logout());
-                    dispatch(baseApi.util.resetApiState());
-                    clearUserScopedStorage();
-                    navigate("/login");
-                  }}>Log out all devices</Button>
-                </div>
-
-                <div className="space-y-3 rounded-lg border border-ink-200 p-4 dark:border-ink-800">
-                  <div className="flex items-center gap-2 font-medium text-ink-950 dark:text-ink-50"><KeyRound size={18} /> Two-factor authentication</div>
-                  <p className="text-sm text-ink-600 dark:text-ink-400">{effectiveUser.securitySettings?.twoFactorEnabled ? "Authenticator app protection is enabled." : "Add an authenticator app for an extra sign-in check."}</p>
-                  {!effectiveUser.securitySettings?.twoFactorEnabled ? (
-                    <div className="space-y-3">
-                      <Button type="button" variant="secondary" loading={startTwoFactorState.isLoading} onClick={async () => setTwoFactorSetup(await startTwoFactor().unwrap())}>Start setup</Button>
-                      {twoFactorSetup ? (
-                        <div className="space-y-3 rounded-lg bg-ink-50 p-4 dark:bg-ink-950/60">
-                          <p className="break-all text-sm text-ink-700 dark:text-ink-300">Secret: {twoFactorSetup.secret}</p>
-                          <p className="break-all text-xs text-ink-500">{twoFactorSetup.otpauthUrl}</p>
-                          <Input label="Authenticator code" value={twoFactorCode} onChange={(event) => setTwoFactorCode(event.target.value)} maxLength={6} />
-                          <Button type="button" loading={enableTwoFactorState.isLoading} onClick={async () => {
-                            try {
-                              const result = await enableTwoFactor({ secret: twoFactorSetup.secret, token: twoFactorCode }).unwrap();
-                              saveUser(result.user);
-                              setBackupCodes(result.backupCodes);
-                              dispatch(pushToast({ title: "Two-factor enabled", tone: "success" }));
-                            } catch (error) {
-                              toastError(error, "Could not enable two-factor authentication");
-                            }
-                          }}>Enable</Button>
+      {/* Main 2-Column Workspace */}
+      <div className="grid gap-6 overflow-x-clip lg:grid-cols-[minmax(0,1fr)_18rem] xl:grid-cols-[minmax(0,1fr)_20rem]">
+        <div ref={panelStageRef} className="min-w-0">
+            {warmTabs.has("profile") ? (
+              <form
+                onSubmit={handleSaveProfile}
+                hidden={tab !== "profile"}
+                style={{ contain: "layout style" }}
+                className="space-y-6"
+              >
+                <SettingsSection
+                  icon={<UserRound className="h-4 w-4" />}
+                  title="Identity & Avatar"
+                  description="How writers and readers see you across articles, comments, and search."
+                >
+                  <div className="py-5">
+                    <div className="grid gap-4 sm:grid-cols-[auto_minmax(0,1fr)] sm:items-center">
+                      <div className="flex items-center gap-4">
+                        <Avatar src={avatarSrc} name={profileForm.name || effectiveUser.name} size="xl" />
+                        <div className="sm:hidden">
+                          <p className="text-sm font-semibold text-content-primary">
+                            {profileForm.name || effectiveUser.name}
+                          </p>
+                          <p className="text-xs text-content-muted">@{effectiveUser.username}</p>
                         </div>
-                      ) : null}
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      <Input label="Password confirmation" type="password" value={passwordConfirm} onChange={(event) => setPasswordConfirm(event.target.value)} />
-                      <div className="flex flex-wrap gap-2">
-                        <Button type="button" variant="secondary" loading={backupCodesState.isLoading} onClick={async () => {
-                          try {
-                            const result = await regenerateBackupCodes({ password: passwordConfirm }).unwrap();
-                            setBackupCodes(result.backupCodes);
-                          } catch (error) {
-                            toastError(error, "Could not regenerate backup codes");
-                          }
-                        }}>Regenerate codes</Button>
-                        <Button type="button" variant="danger" loading={disableTwoFactorState.isLoading} onClick={async () => {
-                          try {
-                            const updated = await disableTwoFactor({ password: passwordConfirm }).unwrap();
-                            saveUser(updated);
-                            dispatch(pushToast({ title: "Two-factor disabled", tone: "success" }));
-                          } catch (error) {
-                            toastError(error, "Could not disable two-factor authentication");
-                          }
-                        }}>Disable 2FA</Button>
                       </div>
+                      <UploadDropzone
+                        label="Upload a new profile photo (PNG, JPG, WebP)"
+                        onFile={handleAvatarUpload}
+                        loading={uploadState.isLoading}
+                      />
                     </div>
-                  )}
-                  {backupCodes.length ? <div className="grid gap-2 rounded-lg bg-ink-50 p-4 font-mono text-sm dark:bg-ink-950/60">{backupCodes.map((code) => <span key={code}>{code}</span>)}</div> : null}
-                </div>
-
-                <div className="space-y-3 rounded-lg border border-ink-200 p-4 dark:border-ink-800">
-                  <div className="flex items-center gap-2 font-medium text-ink-950 dark:text-ink-50"><ShieldCheck size={18} /> Recovery, monitoring, and privacy</div>
-                  <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
-                    <Input label="Recovery email" value={recoveryEmail} onChange={(event) => setRecoveryEmail(event.target.value)} />
-                    <Button className="self-end" type="button" loading={recoveryState.isLoading} onClick={async () => {
-                      try {
-                        saveUser(await updateRecovery({ recoveryEmail }).unwrap());
-                        dispatch(pushToast({ title: "Recovery email saved", tone: "success" }));
-                      } catch (error) {
-                        toastError(error, "Could not save recovery email");
-                      }
-                    }}>Save</Button>
                   </div>
-                  <SettingRow title="Email verification" description={effectiveUser.emailVerified ? "Your email is verified." : "Resend the verification email."}>
-                    <Button type="button" variant="secondary" loading={resendState.isLoading} onClick={() => resendVerification().unwrap().then(() => dispatch(pushToast({ title: "Verification email queued", tone: "success" }))).catch((error) => toastError(error, "Could not resend verification"))}>Resend</Button>
-                  </SettingRow>
-                  <SettingRow title="Email alerts"><Toggle checked={effectiveUser.securitySettings?.emailAlerts ?? true} onChange={(emailAlerts) => updateRecovery({ emailAlerts }).unwrap().then(saveUser).catch((error) => toastError(error, "Could not save alerts"))} /></SettingRow>
-                  <SettingRow title="In-app notifications"><Toggle checked={effectiveUser.securitySettings?.inAppNotifications ?? true} onChange={(inAppNotifications) => updateRecovery({ inAppNotifications }).unwrap().then(saveUser).catch((error) => toastError(error, "Could not save notifications"))} /></SettingRow>
-                  {[
-                    ["Public profile", privacy.profileVisibility === "public", (checked: boolean) => patchPrivacy({ profileVisibility: checked ? "public" : "private" })],
-                    ["Show email", privacy.showEmail, (checked: boolean) => patchPrivacy({ showEmail: checked })],
-                    ["Show join date", privacy.showJoinDate, (checked: boolean) => patchPrivacy({ showJoinDate: checked })],
-                    ["Show social links", privacy.showSocialLinks, (checked: boolean) => patchPrivacy({ showSocialLinks: checked })]
-                  ].map(([title, checked, onChange]) => (
-                    <SettingRow key={title as string} title={title as string}><Toggle checked={checked as boolean} disabled={privacyState.isLoading} onChange={onChange as (checked: boolean) => void} /></SettingRow>
+                  <div className="space-y-4 py-5">
+                    <Input
+                      label="Display name"
+                      value={profileForm.name}
+                      onChange={(event) => setProfileForm({ ...profileForm, name: event.target.value })}
+                      required
+                      minLength={2}
+                      maxLength={80}
+                    />
+                    <div>
+                      <Textarea
+                        label="Bio"
+                        value={profileForm.bio}
+                        onChange={(event) => setProfileForm({ ...profileForm, bio: event.target.value })}
+                        maxLength={280}
+                        placeholder="Share what you write about, build, or explore..."
+                      />
+                      <p className="mt-1 text-right text-[11px] tabular-nums text-content-muted">
+                        {profileForm.bio.length} / 280
+                      </p>
+                    </div>
+                  </div>
+                </SettingsSection>
+
+                <SettingsSection
+                  icon={<Sparkles className="h-4 w-4" />}
+                  title="Skills & Interests"
+                  description="Comma-separated topics help personalize discovery and reader context."
+                >
+                  <div className="space-y-4 py-5">
+                    <Input
+                      label="Skills"
+                      value={profileForm.skills}
+                      placeholder="React, TypeScript, System Design"
+                      onChange={(event) => setProfileForm({ ...profileForm, skills: event.target.value })}
+                    />
+                    <Input
+                      label="Interests"
+                      value={profileForm.interests}
+                      placeholder="Product Engineering, Writing, AI"
+                      onChange={(event) => setProfileForm({ ...profileForm, interests: event.target.value })}
+                    />
+                  </div>
+                </SettingsSection>
+
+                <SettingsSection
+                  icon={<AtSign className="h-4 w-4" />}
+                  title="Social Links"
+                  description="Displayed on your public author profile when enabled in Account privacy."
+                  action={
+                    <Button type="submit" size="sm" loading={updateState.isLoading}>
+                      Save profile
+                    </Button>
+                  }
+                >
+                  <div className="grid gap-4 py-5 sm:grid-cols-2">
+                    <Input
+                      label="Website"
+                      placeholder="https://yoursite.com"
+                      value={profileForm.website}
+                      onChange={(event) => setProfileForm({ ...profileForm, website: event.target.value })}
+                    />
+                    <Input
+                      label="Twitter / X"
+                      placeholder="https://x.com/handle"
+                      value={profileForm.twitter}
+                      onChange={(event) => setProfileForm({ ...profileForm, twitter: event.target.value })}
+                    />
+                    <Input
+                      label="LinkedIn"
+                      placeholder="https://linkedin.com/in/handle"
+                      value={profileForm.linkedin}
+                      onChange={(event) => setProfileForm({ ...profileForm, linkedin: event.target.value })}
+                    />
+                    <Input
+                      label="GitHub"
+                      placeholder="https://github.com/handle"
+                      value={profileForm.github}
+                      onChange={(event) => setProfileForm({ ...profileForm, github: event.target.value })}
+                    />
+                  </div>
+                </SettingsSection>
+              </form>
+            ) : null}
+
+            {warmTabs.has("appearance") ? (
+              <div
+                hidden={tab !== "appearance"}
+                style={{ contain: "layout style" }}
+                className="space-y-6"
+              >
+                <div className="lg:hidden">
+                  <AppearanceLivePreview
+                    appearance={appearance}
+                    resolvedDark={resolvedDark}
+                    authorName={effectiveUser.name}
+                  />
+                </div>
+                <AppearanceCustomizer
+                  appearance={appearance}
+                  resolvedDark={resolvedDark}
+                  saving={appearanceState.isLoading}
+                  resetting={resetAppearanceState.isLoading}
+                  onUpdate={handlePatchAppearance}
+                  onRequestReset={handleRequestResetAppearance}
+                />
+              </div>
+            ) : null}
+
+            {warmTabs.has("account") ? (
+              <div
+                hidden={tab !== "account"}
+                style={{ contain: "layout style" }}
+                className="space-y-6"
+              >
+                <SettingsSection
+                  icon={<Mail className="h-4 w-4" />}
+                  title="Account Identity"
+                  description="Your registered handle, verification state, and profile URL."
+                >
+                  <SettingsRow
+                    title="Email address"
+                    description={effectiveUser.email ?? "Not provided"}
+                  >
+                    {effectiveUser.emailVerified ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-subtle px-3 py-1 text-xs font-medium text-content-accent">
+                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        Verified
+                      </span>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        loading={resendState.isLoading}
+                        onClick={() =>
+                          resendVerification()
+                            .unwrap()
+                            .then(() => dispatch(pushToast({ title: "Verification email queued", tone: "success" })))
+                            .catch((error) => toastError(error, "Could not resend verification"))
+                        }
+                      >
+                        Resend verification
+                      </Button>
+                    )}
+                  </SettingsRow>
+                  <SettingsRow title="Username" description={`@${effectiveUser.username}`}>
+                    <span className="rounded-md border border-subtle bg-surface-subtle px-2.5 py-1 font-mono text-xs text-content-secondary">
+                      @{effectiveUser.username}
+                    </span>
+                  </SettingsRow>
+                  <SettingsRow
+                    title="Member since"
+                    description={effectiveUser.createdAt ? formatDate(effectiveUser.createdAt) : "Unknown"}
+                  >
+                    <span className="text-xs text-content-muted">Active workspace</span>
+                  </SettingsRow>
+                  <SettingsRow title="Profile URL" description={`/profile/${effectiveUser.username}`}>
+                    <Button type="button" size="sm" variant="secondary" onClick={handleCopyProfileUrl}>
+                      <Copy className="h-3.5 w-3.5" />
+                      Copy link
+                    </Button>
+                  </SettingsRow>
+                </SettingsSection>
+
+                <SettingsSection
+                  icon={<ShieldCheck className="h-4 w-4" />}
+                  title="Privacy Controls"
+                  description="Control what visitors can see on your public creator profile."
+                >
+                  <SettingsRow
+                    title="Profile visibility"
+                    description="Choose whether your profile appears to everyone or stays private."
+                  >
+                    <SegmentedControl
+                      ariaLabel="Profile visibility"
+                      layoutGroupId="settings-privacy-visibility"
+                      value={privacy.profileVisibility}
+                      onChange={(profileVisibility) => handlePatchPrivacy({ profileVisibility })}
+                      options={[
+                        { value: "public", label: "Public" },
+                        { value: "private", label: "Private" }
+                      ]}
+                    />
+                  </SettingsRow>
+                  <SettingsRow title="Show email" description="Display your email address on your public profile.">
+                    <SettingsToggle
+                      label="Show email"
+                      checked={privacy.showEmail}
+                      disabled={privacyState.isLoading}
+                      onChange={(showEmail) => handlePatchPrivacy({ showEmail })}
+                    />
+                  </SettingsRow>
+                  <SettingsRow title="Show join date" description="Display the month and year you joined Upwrite.">
+                    <SettingsToggle
+                      label="Show join date"
+                      checked={privacy.showJoinDate}
+                      disabled={privacyState.isLoading}
+                      onChange={(showJoinDate) => handlePatchPrivacy({ showJoinDate })}
+                    />
+                  </SettingsRow>
+                  <SettingsRow title="Show social links" description="Include website, GitHub, LinkedIn, and Twitter links.">
+                    <SettingsToggle
+                      label="Show social links"
+                      checked={privacy.showSocialLinks}
+                      disabled={privacyState.isLoading}
+                      onChange={(showSocialLinks) => handlePatchPrivacy({ showSocialLinks })}
+                    />
+                  </SettingsRow>
+                </SettingsSection>
+
+                <SettingsSection
+                  icon={<Download className="h-4 w-4" />}
+                  title="Data Portability"
+                  description="Download a full copy of your profile, articles, and learning data anytime."
+                >
+                  <SettingsRow
+                    title="Export account archive"
+                    description="Available in machine-readable JSON or spreadsheet-ready CSV."
+                  >
+                    <div className="flex flex-wrap gap-2">
+                      <Button type="button" size="sm" variant="secondary" onClick={() => handleExportData("json")}>
+                        <Download className="h-3.5 w-3.5" />
+                        Export JSON
+                      </Button>
+                      <Button type="button" size="sm" variant="secondary" onClick={() => handleExportData("csv")}>
+                        <Download className="h-3.5 w-3.5" />
+                        Export CSV
+                      </Button>
+                    </div>
+                  </SettingsRow>
+                </SettingsSection>
+              </div>
+            ) : null}
+
+            {warmTabs.has("security") ? (
+              <div
+                hidden={tab !== "security"}
+                style={{ contain: "layout style" }}
+                className="space-y-6"
+              >
+                <SettingsSection
+                  icon={<KeyRound className="h-4 w-4" />}
+                  title="Password"
+                  description="Changing your password signs out existing sessions on other devices."
+                >
+                  <form onSubmit={handleSavePassword} className="space-y-4 py-5">
+                    <Input
+                      label="Current password"
+                      type="password"
+                      value={passwordForm.currentPassword}
+                      onChange={(event) => setPasswordForm({ ...passwordForm, currentPassword: event.target.value })}
+                      required
+                    />
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <Input
+                        label="New password"
+                        type="password"
+                        value={passwordForm.newPassword}
+                        onChange={(event) => setPasswordForm({ ...passwordForm, newPassword: event.target.value })}
+                        required
+                      />
+                      <Input
+                        label="Confirm password"
+                        type="password"
+                        value={passwordForm.confirmPassword}
+                        onChange={(event) => setPasswordForm({ ...passwordForm, confirmPassword: event.target.value })}
+                        required
+                      />
+                    </div>
+                    <Button type="submit" loading={passwordState.isLoading}>
+                      Update password
+                    </Button>
+                  </form>
+                </SettingsSection>
+
+                <SettingsSection
+                  icon={<Laptop className="h-4 w-4" />}
+                  title="Active Devices & Sessions"
+                  description="Review browsers currently signed into your account."
+                  action={
+                    activeSessions.length ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        loading={logoutAllState.isLoading}
+                        onClick={() => setConfirmModal("logout_all")}
+                      >
+                        Log out all
+                      </Button>
+                    ) : null
+                  }
+                >
+                  {activeSessions.length ? (
+                    activeSessions.map((session) => (
+                      <SettingsRow
+                        key={session.id}
+                        title={`${session.device} · ${session.browser}`}
+                        description={`${session.os} · ${session.location ?? "Location unavailable"} · Last active ${
+                          session.lastActiveAt ? formatDate(session.lastActiveAt) : "Unknown"
+                        }`}
+                      >
+                        {session.current ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-subtle px-3 py-1 text-xs font-medium text-content-accent">
+                            Current device
+                          </span>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            loading={revokeSessionState.isLoading}
+                            onClick={() =>
+                              revokeSession(session.id)
+                                .unwrap()
+                                .then(() => dispatch(pushToast({ title: "Session logged out", tone: "success" })))
+                                .catch((error) => toastError(error, "Could not log out session"))
+                            }
+                          >
+                            Log out
+                          </Button>
+                        )}
+                      </SettingsRow>
+                    ))
+                  ) : (
+                    <div className="py-5 text-sm text-content-muted">No other active device sessions detected.</div>
+                  )}
+                </SettingsSection>
+
+                <SettingsSection
+                  icon={<Lock className="h-4 w-4" />}
+                  title="Two-Factor Authentication"
+                  description="Require a time-based 6-digit authenticator code when signing in."
+                  action={
+                    <span
+                      className={cn(
+                        "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium",
+                        effectiveUser.securitySettings?.twoFactorEnabled
+                          ? "bg-accent-subtle text-content-accent"
+                          : "border border-subtle bg-surface-subtle text-content-muted"
+                      )}
+                    >
+                      {effectiveUser.securitySettings?.twoFactorEnabled ? "Enabled" : "Not enabled"}
+                    </span>
+                  }
+                >
+                  <div className="space-y-4 py-5">
+                    {!effectiveUser.securitySettings?.twoFactorEnabled ? (
+                      <>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          loading={startTwoFactorState.isLoading}
+                          onClick={async () => {
+                            try {
+                              setTwoFactorSetup(await startTwoFactor().unwrap());
+                            } catch (error) {
+                              toastError(error, "Could not start two-factor setup");
+                            }
+                          }}
+                        >
+                          Start authenticator setup
+                        </Button>
+                        {twoFactorSetup ? (
+                          <div className="space-y-4 rounded-xl border border-subtle bg-surface-subtle p-4">
+                            <div>
+                              <p className="text-xs font-semibold uppercase tracking-wide text-content-muted">
+                                Manual setup key
+                              </p>
+                              <p className="mt-1 break-all font-mono text-sm text-content-primary">
+                                {twoFactorSetup.secret}
+                              </p>
+                              <p className="mt-2 break-all text-xs text-content-muted">{twoFactorSetup.otpauthUrl}</p>
+                            </div>
+                            <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                              <div className="flex-1">
+                                <Input
+                                  label="6-digit authenticator code"
+                                  value={twoFactorCode}
+                                  placeholder="000000"
+                                  onChange={(event) => setTwoFactorCode(event.target.value)}
+                                  maxLength={6}
+                                />
+                              </div>
+                              <Button
+                                type="button"
+                                loading={enableTwoFactorState.isLoading}
+                                onClick={async () => {
+                                  try {
+                                    const result = await enableTwoFactor({
+                                      secret: twoFactorSetup.secret,
+                                      token: twoFactorCode
+                                    }).unwrap();
+                                    saveUser(result.user);
+                                    setBackupCodes(result.backupCodes);
+                                    setTwoFactorSetup(null);
+                                    setTwoFactorCode("");
+                                    dispatch(pushToast({ title: "Two-factor enabled", tone: "success" }));
+                                  } catch (error) {
+                                    toastError(error, "Could not verify code");
+                                  }
+                                }}
+                              >
+                                Verify & enable
+                              </Button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </>
+                    ) : (
+                      <div className="space-y-3">
+                        <Input
+                          label="Confirm your password to manage two-factor"
+                          type="password"
+                          value={passwordConfirm}
+                          onChange={(event) => setPasswordConfirm(event.target.value)}
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            loading={backupCodesState.isLoading}
+                            onClick={async () => {
+                              try {
+                                const result = await regenerateBackupCodes({ password: passwordConfirm }).unwrap();
+                                setBackupCodes(result.backupCodes);
+                                dispatch(pushToast({ title: "Backup codes regenerated", tone: "success" }));
+                              } catch (error) {
+                                toastError(error, "Could not regenerate backup codes");
+                              }
+                            }}
+                          >
+                            <RefreshCcw className="h-3.5 w-3.5" />
+                            Regenerate backup codes
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="danger"
+                            loading={disableTwoFactorState.isLoading}
+                            onClick={async () => {
+                              try {
+                                const updated = await disableTwoFactor({ password: passwordConfirm }).unwrap();
+                                saveUser(updated);
+                                setPasswordConfirm("");
+                                dispatch(pushToast({ title: "Two-factor disabled", tone: "success" }));
+                              } catch (error) {
+                                toastError(error, "Could not disable two-factor");
+                              }
+                            }}
+                          >
+                            Disable two-factor
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    {backupCodes.length ? (
+                      <div className="rounded-xl border border-accent/40 bg-accent-subtle p-4">
+                        <p className="text-xs font-semibold text-content-accent">
+                          Save these one-time recovery codes in a safe place:
+                        </p>
+                        <div className="mt-2.5 grid grid-cols-2 gap-2 font-mono text-xs text-content-primary sm:grid-cols-5">
+                          {backupCodes.map((code) => (
+                            <span key={code} className="rounded-md border border-subtle bg-surface px-2 py-1 text-center">
+                              {code}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                </SettingsSection>
+
+                <SettingsSection
+                  icon={<ShieldAlert className="h-4 w-4" />}
+                  title="Recovery & Security Alerts"
+                  description="Set a backup recovery address and choose how security alerts reach you."
+                >
+                  <div className="flex flex-col gap-3 py-5 sm:flex-row sm:items-end">
+                    <div className="flex-1">
+                      <Input
+                        label="Recovery email"
+                        value={recoveryEmail}
+                        placeholder="backup@domain.com"
+                        onChange={(event) => setRecoveryEmail(event.target.value)}
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      loading={recoveryState.isLoading}
+                      onClick={async () => {
+                        try {
+                          saveUser(await updateRecovery({ recoveryEmail }).unwrap());
+                          dispatch(pushToast({ title: "Recovery email saved", tone: "success" }));
+                        } catch (error) {
+                          toastError(error, "Could not save recovery email");
+                        }
+                      }}
+                    >
+                      Save recovery email
+                    </Button>
+                  </div>
+                  <SettingsRow title="Email alerts" description="Receive alerts for logins from unrecognized devices.">
+                    <SettingsToggle
+                      label="Email alerts"
+                      checked={effectiveUser.securitySettings?.emailAlerts ?? true}
+                      onChange={(emailAlerts) =>
+                        updateRecovery({ emailAlerts })
+                          .unwrap()
+                          .then(saveUser)
+                          .catch((error) => toastError(error, "Could not save alerts"))
+                      }
+                    />
+                  </SettingsRow>
+                  <SettingsRow
+                    title="In-app notifications"
+                    description="Show security notices directly inside Upwrite notifications."
+                  >
+                    <SettingsToggle
+                      label="In-app notifications"
+                      checked={effectiveUser.securitySettings?.inAppNotifications ?? true}
+                      onChange={(inAppNotifications) =>
+                        updateRecovery({ inAppNotifications })
+                          .unwrap()
+                          .then(saveUser)
+                          .catch((error) => toastError(error, "Could not save notifications"))
+                      }
+                    />
+                  </SettingsRow>
+                </SettingsSection>
+
+                <SettingsSection
+                  icon={<Activity className="h-4 w-4" />}
+                  title="Recent Security Activity"
+                  description="Latest sign-ins and account protection events."
+                >
+                  {overview?.activity?.length ? (
+                    overview.activity.slice(0, 8).map((event) => (
+                      <SettingsRow
+                        key={event.id}
+                        title={SECURITY_EVENT_LABELS[event.type] ?? event.type.replace(/_/g, " ")}
+                        description={`${event.device ?? "Device"} · ${event.browser ?? "Browser"} · ${
+                          event.location ?? "Location unavailable"
+                        }`}
+                      >
+                        <span className="text-xs tabular-nums text-content-muted">
+                          {event.time ? formatDate(event.time) : ""}
+                        </span>
+                      </SettingsRow>
+                    ))
+                  ) : (
+                    <div className="py-5 text-sm text-content-muted">No recent security events recorded.</div>
+                  )}
+                </SettingsSection>
+
+                <SettingsSection
+                  tone="danger"
+                  icon={<Trash2 className="h-4 w-4" />}
+                  title="Danger Zone"
+                  description="Permanently delete your account, drafts, articles, and reading history."
+                >
+                  <div className="space-y-4 py-5">
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <Input
+                        label="Current password"
+                        type="password"
+                        value={deleteForm.password}
+                        onChange={(event) => setDeleteForm({ ...deleteForm, password: event.target.value })}
+                      />
+                      <Input
+                        label="Type DELETE MY ACCOUNT"
+                        value={deleteForm.confirmation}
+                        placeholder="DELETE MY ACCOUNT"
+                        onChange={(event) => setDeleteForm({ ...deleteForm, confirmation: event.target.value })}
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      variant="danger"
+                      loading={deleteState.isLoading}
+                      disabled={!deleteForm.password || deleteForm.confirmation !== "DELETE MY ACCOUNT"}
+                      onClick={() => setConfirmModal("delete_account")}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      Delete account permanently
+                    </Button>
+                  </div>
+                </SettingsSection>
+              </div>
+            ) : null}
+        </div>
+
+        {/* Contextual Right Inspector Rail (Useful on every tab) */}
+        <aside ref={asideStageRef} className="space-y-6 lg:sticky lg:top-24 lg:self-start">
+          {tab === "profile" ? (
+            <>
+              <PortfolioSettingsSection />
+              <div className="surface-elevated rounded-xl p-5">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-content-accent">
+                Public card preview
+              </p>
+              <div className="mt-4 flex items-center gap-3">
+                <Avatar src={avatarSrc} name={profileForm.name || effectiveUser.name} size="lg" />
+                <div className="min-w-0">
+                  <p className="truncate font-semibold text-content-primary">
+                    {profileForm.name || effectiveUser.name}
+                  </p>
+                  <p className="truncate text-xs text-content-muted">@{effectiveUser.username}</p>
+                </div>
+              </div>
+              <p className="mt-3 text-sm leading-relaxed text-content-secondary">
+                {profileForm.bio || "Add a short bio so readers know what topics and craft you focus on."}
+              </p>
+              {skillTags.length ? (
+                <div className="mt-4 flex flex-wrap gap-1.5">
+                  {skillTags.slice(0, 6).map((skill) => (
+                    <span
+                      key={skill}
+                      className="rounded-full border border-subtle bg-surface-subtle px-2.5 py-0.5 text-[11px] font-medium text-content-secondary"
+                    >
+                      {skill}
+                    </span>
                   ))}
                 </div>
-
-                <div className="space-y-3 rounded-lg border border-ink-200 p-4 dark:border-ink-800">
-                  <p className="font-medium text-ink-950 dark:text-ink-50">Login activity</p>
-                  {overview?.activity.length ? overview.activity.map((event) => (
-                    <div key={event.id} className="rounded-lg bg-ink-50 p-3 text-sm dark:bg-ink-950/60">
-                      <p className="font-medium text-ink-950 dark:text-ink-50">{settingLabel[event.type] ?? event.type}</p>
-                      <p className="mt-1 text-ink-600 dark:text-ink-400">{event.device ?? "Unknown device"} - {event.browser ?? "Unknown browser"} - {event.ipAddress ?? "IP unavailable"} - {event.time ? formatDate(event.time) : "Unknown time"}</p>
-                    </div>
-                  )) : <p className="text-sm text-ink-500">No login activity yet.</p>}
-                </div>
-
-                <div className="space-y-3 rounded-lg border border-red-200 bg-red-50 p-4 text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-100">
-                  <div className="flex items-center gap-2 font-semibold"><Trash2 size={18} /> Delete account</div>
-                  <p className="text-sm">This removes your profile access, revokes every session, and schedules your content for removal from Upwrite.</p>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <Input label="Password" type="password" value={deleteForm.password} onChange={(event) => setDeleteForm({ ...deleteForm, password: event.target.value })} />
-                    <Input label="Type DELETE MY ACCOUNT" value={deleteForm.confirmation} onChange={(event) => setDeleteForm({ ...deleteForm, confirmation: event.target.value })} />
-                  </div>
-                  <Button type="button" variant="danger" loading={deleteState.isLoading} onClick={async () => {
-                    if (!window.confirm("Final confirmation: delete this account?")) return;
-                    try {
-                      await deleteAccount(deleteForm).unwrap();
-                      dispatch(logout());
-                      dispatch(baseApi.util.resetApiState());
-                      clearUserScopedStorage();
-                      navigate("/login");
-                    } catch (error) {
-                      toastError(error, "Could not delete account");
-                    }
-                  }}>Delete account</Button>
-                </div>
-              </div>
-            ) : null}
-            </motion.div>
-          </Card>
-        </div>
-
-        <div className="space-y-6">
-          {activeSection === "profile" ? (
-            <Card className="rounded-lg border border-ink-200 bg-ink-50 p-6 dark:border-ink-800 dark:bg-ink-950/70">
-              <p className="text-sm uppercase tracking-[0.24em] text-accent-700 dark:text-accent-300">Preview</p>
-              <div className="mt-6 space-y-5 rounded-lg border border-ink-200 bg-white p-5 shadow-sm dark:border-ink-800 dark:bg-ink-900">
-                <p className="text-lg font-semibold text-ink-950 dark:text-ink-50">{previewData.name}</p>
-                <p className="text-sm leading-6 text-ink-600 dark:text-ink-400">{previewData.bio}</p>
-                <div className="flex flex-wrap gap-2">{previewData.skills.map((skill) => <span key={skill} className="rounded-full bg-ink-100 px-3 py-1 text-xs font-medium text-ink-700 dark:bg-ink-800 dark:text-ink-200">{skill}</span>)}</div>
-              </div>
-            </Card>
-          ) : activeSection === "security" ? (
-            <Card className="space-y-4 rounded-lg border border-ink-200 bg-ink-50 p-6 dark:border-ink-800 dark:bg-ink-950/70">
-              <h2 className="text-xl font-semibold text-ink-950 dark:text-ink-50">Protection summary</h2>
-              <p className="text-sm text-ink-600 dark:text-ink-400">2FA: {effectiveUser.securitySettings?.twoFactorEnabled ? "Enabled" : "Disabled"}</p>
-              <p className="text-sm text-ink-600 dark:text-ink-400">Sessions: {overview?.sessions.length ?? 0}</p>
-              <p className="text-sm text-ink-600 dark:text-ink-400">Monitoring: {overview?.monitoring.multipleFailedAttempts ? "Recent failed-attempt alert" : "No recent alerts"}</p>
-            </Card>
+              ) : null}
+            </div>
+            </>
           ) : null}
-        </div>
+
+          {tab === "appearance" ? (
+            <div className="hidden lg:block">
+              <AppearanceLivePreview
+                appearance={appearance}
+                resolvedDark={resolvedDark}
+                authorName={effectiveUser.name}
+              />
+            </div>
+          ) : null}
+
+          {tab === "account" ? (
+            <div className="surface-elevated space-y-4 rounded-xl p-5">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-content-accent">
+                Account overview
+              </p>
+              <div className="space-y-2.5 text-sm">
+                <div className="flex items-center justify-between">
+                  <span className="text-content-muted">Email status</span>
+                  <span className="font-medium text-content-primary">
+                    {effectiveUser.emailVerified ? "Verified" : "Unverified"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-content-muted">Profile visibility</span>
+                  <span className="capitalize font-medium text-content-primary">{privacy.profileVisibility}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-content-muted">Theme mode</span>
+                  <span className="capitalize font-medium text-content-accent">{appearance.theme}</span>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="w-full"
+                onClick={() => handleTabChange("security")}
+              >
+                Review account security
+              </Button>
+            </div>
+          ) : null}
+
+          {tab === "security" ? (
+            <div className="surface-elevated space-y-4 rounded-xl p-5">
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-content-accent">
+                  Security posture
+                </p>
+                <span className="text-xs font-semibold tabular-nums text-content-secondary">
+                  {securityChecklist.filter((item) => item.ok).length}/{securityChecklist.length}
+                </span>
+              </div>
+              <ul className="space-y-2.5">
+                {securityChecklist.map((item) => (
+                  <li key={item.label} className="flex items-center justify-between text-xs">
+                    <span className="text-content-secondary">{item.label}</span>
+                    <span
+                      className={cn(
+                        "rounded-full px-2 py-0.5 font-medium",
+                        item.ok
+                          ? "bg-accent-subtle text-content-accent"
+                          : "border border-subtle bg-surface-subtle text-content-muted"
+                      )}
+                    >
+                      {item.ok ? "Active" : "Needs attention"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <p className="border-t border-subtle pt-3 text-xs text-content-muted">
+                {activeSessions.length} active device{activeSessions.length === 1 ? "" : "s"} currently connected.
+              </p>
+            </div>
+          ) : null}
+        </aside>
       </div>
+
+      {/* Accessible Confirmation Dialogs (replaces native browser confirm()) */}
+      <ModalDialog
+        open={confirmModal === "reset_appearance"}
+        onClose={() => setConfirmModal(null)}
+        eyebrow="Appearance"
+        title="Reset appearance to defaults?"
+        description="This restores Upwrite's default System theme, Botanical Charcoal palette, Mint accent, balanced corners, and typography settings."
+      >
+        <div className="mt-5 flex justify-end gap-2">
+          <Button type="button" variant="secondary" size="sm" onClick={() => setConfirmModal(null)}>
+            Cancel
+          </Button>
+          <Button type="button" size="sm" loading={resetAppearanceState.isLoading} onClick={handleConfirmResetAppearance}>
+            Reset defaults
+          </Button>
+        </div>
+      </ModalDialog>
+
+      <ModalDialog
+        open={confirmModal === "logout_all"}
+        onClose={() => setConfirmModal(null)}
+        eyebrow="Security"
+        title="Sign out of all devices?"
+        description="Every active session, including this browser, will be signed out immediately."
+      >
+        <div className="mt-5 flex justify-end gap-2">
+          <Button type="button" variant="secondary" size="sm" onClick={() => setConfirmModal(null)}>
+            Cancel
+          </Button>
+          <Button type="button" variant="danger" size="sm" loading={logoutAllState.isLoading} onClick={handleConfirmLogoutAll}>
+            Log out everywhere
+          </Button>
+        </div>
+      </ModalDialog>
+
+      <ModalDialog
+        open={confirmModal === "delete_account"}
+        onClose={() => setConfirmModal(null)}
+        eyebrow="Danger zone"
+        title="Permanently delete your account?"
+        description="This cannot be undone. Your profile, published work, drafts, and saved library items will be removed."
+      >
+        <div className="mt-5 flex justify-end gap-2">
+          <Button type="button" variant="secondary" size="sm" onClick={() => setConfirmModal(null)}>
+            Keep account
+          </Button>
+          <Button type="button" variant="danger" size="sm" loading={deleteState.isLoading} onClick={handleConfirmDeleteAccount}>
+            Delete forever
+          </Button>
+        </div>
+      </ModalDialog>
     </div>
   );
 }

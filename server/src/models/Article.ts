@@ -1,5 +1,5 @@
 import { Schema, model, type InferSchemaType } from "mongoose";
-
+import { ContentVisibility } from "../types/content";
 export enum ArticleStatus {
   DRAFT = "draft",
   PUBLISHED = "published",
@@ -21,14 +21,20 @@ const articleStatsSchema = new Schema(
 const articleSchema = new Schema(
   {
     author: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
-    title: { type: String, required: true, trim: true, maxlength: 140 },
+    title: { type: String, required: true, trim: true, maxlength: 200 },
     slug: { type: String, required: true, lowercase: true, trim: true },
-    excerpt: { type: String, trim: true, maxlength: 260 },
+    excerpt: { type: String, trim: true, maxlength: 500 },
     content: { type: String, required: true },
     status: {
       type: String,
       enum: Object.values(ArticleStatus),
       default: ArticleStatus.DRAFT,
+      index: true
+    },
+    visibility: {
+      type: String,
+      enum: Object.values(ContentVisibility),
+      default: ContentVisibility.PUBLIC,
       index: true
     },
     tags: [{ type: String, trim: true, lowercase: true }],

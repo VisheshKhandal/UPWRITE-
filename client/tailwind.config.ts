@@ -19,6 +19,16 @@ export default {
         // One consistent sans-serif family across UI, reading, and writing surfaces.
         sans: interfaceFontStack,
         reading: interfaceFontStack,
+        editorial: [
+          "Georgia",
+          '"Iowan Old Style"',
+          '"Palatino Linotype"',
+          "Palatino",
+          '"Book Antiqua"',
+          "Cambria",
+          '"Times New Roman"',
+          "serif"
+        ],
         mono: [
           "JetBrains Mono",
           "ui-monospace",

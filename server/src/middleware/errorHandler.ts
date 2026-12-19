@@ -15,8 +15,26 @@ export const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
 
   if (error instanceof ZodError) {
     statusCode = 400;
-    message = "Validation failed";
-    details = error.flatten().fieldErrors;
+    const fieldErrors: Record<string, string[]> = {};
+    const readableIssues: string[] = [];
+
+    for (const issue of error.issues) {
+      const pathParts = issue.path.filter(
+        (part, index) => !(index === 0 && (part === "body" || part === "query" || part === "params"))
+      );
+      const fieldKey = pathParts.length > 0 ? pathParts.map(String).join(".") : "request";
+      if (!fieldErrors[fieldKey]) fieldErrors[fieldKey] = [];
+      fieldErrors[fieldKey].push(issue.message);
+
+      const label = fieldKey
+        .split(".")[0]
+        .replace(/([A-Z])/g, " $1")
+        .replace(/^./, (char) => char.toUpperCase());
+      readableIssues.push(pathParts.length > 0 ? `${label}: ${issue.message}` : issue.message);
+    }
+
+    message = readableIssues[0] ?? "Validation failed";
+    details = fieldErrors;
   }
 
   if (error instanceof mongoose.Error.CastError) {

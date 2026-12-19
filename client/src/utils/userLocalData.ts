@@ -5,7 +5,15 @@
  */
 
 const OWNER_KEY = "upwrite.localData.owner.v1";
-const USER_SCOPED_PREFIXES = ["upwrite-article-history-", "upwrite-recent-searches"];
+const USER_SCOPED_PREFIXES = [
+  "upwrite-article-draft-",
+  "upwrite-article-history-",
+  "upwrite.article.draft.v2:user:",
+  "upwrite.article.history.v2:user:",
+  "upwrite-recent-searches",
+  "upwrite.learningLog.draft.v2:user:",
+  "upwrite.learningLog.previousDraft.v2:user:"
+];
 
 const userScopedKeys = () => {
   const keys: string[] = [];

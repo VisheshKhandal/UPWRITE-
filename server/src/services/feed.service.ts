@@ -1,9 +1,11 @@
 import { ArticleModel, ArticleStatus } from "../models/Article";
 import { FollowModel } from "../models/Follow";
+import { buildVisibilityFilter } from "./contentAccess.service";
 import { PostModel } from "../models/Post";
 import { UserModel } from "../models/User";
 import { getPagination, paginationMeta } from "../utils/pagination";
 import { attachViewerStateToFeedItems } from "./content.service";
+import { enrichPostsWithSources } from "./postSources.service";
 import type { Request } from "express";
 
 type FeedContentType = "article" | "post";
@@ -28,7 +30,9 @@ export const feedService = {
         FollowModel.find({ follower: userId }).select("following").lean(),
         UserModel.findById(userId).select("interests").lean()
       ]);
-      authors = [userId, ...following.map((item) => String(item.following))];
+      if (following.length > 0) {
+        authors = [userId, ...following.map((item) => String(item.following))];
+      }
       interests = Array.isArray(user?.interests) ? user.interests.map((interest) => String(interest)) : [];
     }
 
@@ -42,22 +46,24 @@ export const feedService = {
       postFilter.author = { $in: authors };
       articleFilter.author = { $in: authors };
     }
+        const visibilityFilter = await buildVisibilityFilter(userId);
 
     const [posts, articles] = await Promise.all([
       !requestedType || requestedType === "post"
-        ? PostModel.find(postFilter)
+        ? PostModel.find({ $and: [postFilter, visibilityFilter] })
             .sort({ createdAt: -1, _id: -1 })
             .populate("author", "name username avatar")
             .lean()
         : Promise.resolve([]),
       !requestedType || requestedType === "article"
-        ? ArticleModel.find(articleFilter)
+        ? ArticleModel.find({ $and: [articleFilter, visibilityFilter] })
             .sort({ createdAt: -1, _id: -1 })
             .select("-content")
             .populate("author", "name username avatar")
             .lean()
         : Promise.resolve([])
     ]);
+    
 
     const score = (tags?: string[]) => {
       if (!interests.length || !tags?.length) return 0;
@@ -86,7 +92,13 @@ export const feedService = {
     );
 
     const pageSlice = merged.slice(skip, skip + limit).map(({ score: _score, ...item }) => item);
-    const items = await attachViewerStateToFeedItems(pageSlice, userId);
+    const slicePosts = pageSlice.filter((entry) => entry.type === "post").map((entry) => entry.item);
+    const enrichedPosts = await enrichPostsWithSources(slicePosts);
+    const enrichedMap = new Map(enrichedPosts.map((post) => [String(post._id), post]));
+    const withSourcesSlice = pageSlice.map((entry) =>
+      entry.type === "post" ? { ...entry, item: enrichedMap.get(String(entry.item._id)) ?? entry.item } : entry
+    );
+    const items = await attachViewerStateToFeedItems(withSourcesSlice, userId);
 
     return {
       items,
@@ -94,21 +106,24 @@ export const feedService = {
     };
   },
 
-  async trending(req: Request, userId?: string) {
+   async trending(req: Request, userId?: string) {
     const { page, limit, skip } = getPagination(req);
     const requestedType = parseRequestedFeedType(req.query.type);
+    const visibilityFilter = await buildVisibilityFilter(userId);
 
     const [posts, articles] = await Promise.all([
       !requestedType || requestedType === "post"
-        ? PostModel.find({ deletedAt: { $exists: false } })
+        ? PostModel.find({ $and: [{ deletedAt: { $exists: false } }, visibilityFilter] })
             .sort({ "engagement.likesCount": -1, "engagement.commentsCount": -1, createdAt: -1, _id: -1 })
             .populate("author", "name username avatar")
             .lean()
         : Promise.resolve([]),
       !requestedType || requestedType === "article"
         ? ArticleModel.find({
-            deletedAt: { $exists: false },
-            status: ArticleStatus.PUBLISHED
+            $and: [
+              { deletedAt: { $exists: false }, status: ArticleStatus.PUBLISHED },
+              visibilityFilter
+            ]
           })
             .sort({
               "stats.likesCount": -1,
@@ -150,7 +165,13 @@ export const feedService = {
     );
 
     const pageSlice = ranked.slice(skip, skip + limit).map(({ popularity: _popularity, ...item }) => item);
-    const items = await attachViewerStateToFeedItems(pageSlice, userId);
+    const slicePosts = pageSlice.filter((entry) => entry.type === "post").map((entry) => entry.item);
+    const enrichedPosts = await enrichPostsWithSources(slicePosts);
+    const enrichedMap = new Map(enrichedPosts.map((post) => [String(post._id), post]));
+    const withSourcesSlice = pageSlice.map((entry) =>
+      entry.type === "post" ? { ...entry, item: enrichedMap.get(String(entry.item._id)) ?? entry.item } : entry
+    );
+    const items = await attachViewerStateToFeedItems(withSourcesSlice, userId);
 
     return {
       items,

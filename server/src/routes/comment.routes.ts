@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { interactionController } from "../controllers/interaction.controller";
-import { requireAuth } from "../middleware/auth";
+import { optionalAuth, requireAuth } from "../middleware/auth";
 import { validateRequest } from "../middleware/validateRequest";
 import {
   commentCreateSchema,
@@ -11,7 +11,7 @@ import {
 const router = Router();
 
 router.get("/creator-inbox", requireAuth, interactionController.listCreatorComments);
-router.get("/", validateRequest(commentListSchema), interactionController.listComments);
+router.get("/", optionalAuth, validateRequest(commentListSchema), interactionController.listComments);
 router.post("/", requireAuth, validateRequest(commentCreateSchema), interactionController.createComment);
 router.delete("/:id", requireAuth, validateRequest(commentIdParamsSchema), interactionController.deleteComment);
 

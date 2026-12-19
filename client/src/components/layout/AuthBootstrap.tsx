@@ -31,10 +31,11 @@ export const AuthBootstrap = () => {
         const user = await loadMe().unwrap();
         dispatch(setCurrentUser(user));
         const storedTheme = localStorage.getItem("upwrite-theme") as "light" | "dark" | "system" | null;
-        if (storedTheme === "light" || storedTheme === "dark") {
+        const userTheme = user.appearanceSettings?.theme;
+        if (storedTheme === "light" || storedTheme === "dark" || storedTheme === "system") {
           dispatch(setTheme(storedTheme));
-        } else if (user.appearanceSettings?.theme === "light" || user.appearanceSettings?.theme === "dark") {
-          dispatch(setTheme(user.appearanceSettings.theme));
+        } else if (userTheme === "light" || userTheme === "dark" || userTheme === "system") {
+          dispatch(setTheme(userTheme));
         } else {
           dispatch(setTheme("dark"));
         }

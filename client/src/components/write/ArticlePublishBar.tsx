@@ -1,6 +1,8 @@
 import { Clock, Eye, Save, Send } from "lucide-react";
+import type { ContentVisibility } from "../../types/models";
 import { Button } from "../ui/Button";
 import { cn } from "../../utils/cn";
+import { AudienceSelector } from "./AudienceSelector";
 
 export function ArticlePublishBar({
   readTime,
@@ -14,6 +16,8 @@ export function ArticlePublishBar({
   onSaveDraft,
   onPublish,
   onPreview,
+  visibility,
+  onVisibilityChange,
   draftDisabledReason,
   publishDisabledReason,
   className,
@@ -30,6 +34,8 @@ export function ArticlePublishBar({
   onSaveDraft: () => void;
   onPublish: () => void;
   onPreview: () => void;
+  visibility: ContentVisibility;
+  onVisibilityChange: (visibility: ContentVisibility) => void;
   draftDisabledReason?: string;
   publishDisabledReason?: string;
   className?: string;
@@ -64,19 +70,24 @@ export function ArticlePublishBar({
           <span aria-hidden="true" className="text-ink-300 dark:text-ink-700">|</span>
           <span className="inline-flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />{saveStateLabel ?? (lastSavedAt ? `Saved on this device ${lastSavedAt}` : "Saved on this device")}</span>
         </div>
-        <div className="grid grid-cols-3 gap-1.5 sm:flex sm:items-center sm:gap-2">
-          <Button variant="ghost" className="sm:hidden" onClick={onPreview}>
-            <Eye className="h-4 w-4" />
-            Preview
-          </Button>
-          <Button variant="secondary" disabled={!canSaveDraft} loading={saving} onClick={onSaveDraft} title={draftDisabledReason}>
-            <Save className="h-4 w-4" />
-            <span className="sm:hidden">Draft</span><span className="hidden sm:inline">Save to drafts</span>
-          </Button>
-          <Button disabled={!canPublish} loading={saving} onClick={onPublish} title={publishDisabledReason}>
-            <Send className="h-4 w-4" />
-            Publish
-          </Button>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-2">
+          <div className="grid grid-cols-2 gap-1.5 sm:contents">
+            <Button variant="ghost" className="sm:hidden" onClick={onPreview}>
+              <Eye className="h-4 w-4" />
+              Preview
+            </Button>
+            <Button variant="secondary" disabled={!canSaveDraft} loading={saving} onClick={onSaveDraft} title={draftDisabledReason}>
+              <Save className="h-4 w-4" />
+              <span className="sm:hidden">Draft</span><span className="hidden sm:inline">Save to drafts</span>
+            </Button>
+          </div>
+          <div className="flex items-center justify-between gap-2 sm:contents">
+            <AudienceSelector value={visibility} onChange={onVisibilityChange} disabled={saving} />
+            <Button disabled={!canPublish} loading={saving} onClick={onPublish} title={publishDisabledReason} className="flex-1 sm:flex-none">
+              <Send className="h-4 w-4" />
+              Publish
+            </Button>
+          </div>
         </div>
       </div>
     </div>

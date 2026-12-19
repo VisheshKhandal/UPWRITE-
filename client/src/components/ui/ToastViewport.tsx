@@ -98,7 +98,7 @@ export const ToastViewport = () => {
   return (
     <div
       aria-label="Notifications"
-      className="pointer-events-none fixed right-4 top-[calc(1rem+env(safe-area-inset-top))] z-50 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2"
+      className="pointer-events-none fixed right-4 top-[calc(1rem+env(safe-area-inset-top))] z-[120] flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2"
     >
       <AnimatePresence initial={false}>
         {toasts.map((toast) => (

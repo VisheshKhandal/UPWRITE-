@@ -263,9 +263,34 @@ export const getBackdropVariants = getDialogBackdropVariants;
 export function getDialogPanelVariants(reducedMotion: boolean): Variants {
   if (reducedMotion) {
     return {
-      initial: { opacity: 0, y: 0 },
-      animate: { opacity: 1, y: 0, transition: { duration: MOTION_DURATION.reducedFade } },
-      exit: { opacity: 0, y: 0, transition: { duration: MOTION_DURATION.instant } }
+      initial: { opacity: 0, y: 0, scale: 1 },
+      animate: { opacity: 1, y: 0, scale: 1, transition: { duration: MOTION_DURATION.reducedFade } },
+      exit: { opacity: 0, y: 0, scale: 1, transition: { duration: MOTION_DURATION.instant } }
+    };
+  }
+  return {
+    initial: { opacity: 0, y: 14, scale: 0.975 },
+    animate: {
+      opacity: 1,
+      y: 0,
+      scale: 1,
+      transition: { duration: 0.24, ease: EASE_OUT_TUPLE }
+    },
+    exit: {
+      opacity: 0,
+      y: 8,
+      scale: 0.985,
+      transition: { duration: MOTION_DURATION.dialogExit, ease: MOTION_EXIT_EASE }
+    }
+  };
+}
+
+export function getStaggerItemVariants(reducedMotion: boolean): Variants {
+  if (reducedMotion) {
+    return {
+      initial: { opacity: 0 },
+      animate: { opacity: 1, transition: { duration: MOTION_DURATION.reducedFade } },
+      exit: { opacity: 0, transition: { duration: MOTION_DURATION.instant } }
     };
   }
   return {
@@ -273,12 +298,12 @@ export function getDialogPanelVariants(reducedMotion: boolean): Variants {
     animate: {
       opacity: 1,
       y: 0,
-      transition: { duration: MOTION_DURATION.dialog, ease: EASE_OUT_TUPLE }
+      transition: { duration: 0.22, ease: EASE_OUT_TUPLE }
     },
     exit: {
       opacity: 0,
-      y: 8,
-      transition: { duration: MOTION_DURATION.dialogExit, ease: MOTION_EXIT_EASE }
+      y: 6,
+      transition: { duration: 0.14, ease: MOTION_EXIT_EASE }
     }
   };
 }
@@ -346,6 +371,20 @@ export function getLocalRevealTransition(reducedMotion: boolean): {
     transition: reducedMotion
       ? { duration: MOTION_DURATION.reducedFade }
       : { duration: MOTION_DURATION.small, ease: EASE_OUT_TUPLE }
+  };
+}
+
+export function getArticleContentReveal(reducedMotion: boolean): {
+  initial: { opacity: number; y?: number };
+  animate: { opacity: number; y: number };
+  transition: Transition;
+} {
+  return {
+    initial: reducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 },
+    animate: { opacity: 1, y: 0 },
+    transition: reducedMotion
+      ? { duration: MOTION_DURATION.reducedFade }
+      : { duration: MOTION_DURATION.reveal, ease: EASE_OUT_TUPLE }
   };
 }
 

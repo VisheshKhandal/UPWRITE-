@@ -41,6 +41,7 @@ const envSchema = z.object({
   OPENROUTER_MODEL: z.string().default("openrouter/free"),
   GEMINI_API_KEY: z.string().optional(),
   GEMINI_MODEL: z.string().default("gemini-2.5-flash"),
+  AI_DAILY_LIMIT: z.coerce.number().int().positive().default(30),
   RESEND_API_KEY: z.string().optional(),
   EMAIL_MODE: z.enum(["development", "production"]).default("development"),
   ADMIN_EMAIL: z.string().email().optional(),

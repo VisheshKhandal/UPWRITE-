@@ -1,7 +1,7 @@
 import type { ReadingProgress } from "../../features/readingProgress/readingProgressApi";
 import type { Article } from "../../types/models";
 
-export type TodayContentFilter = "articles" | "logs";
+export type TodayContentFilter = "articles" | "logs" | "syntheses";
 export type TodayFeedSort = "latest" | "trending";
 export type WriteTab = "article" | "post";
 
@@ -15,7 +15,11 @@ export interface ParsedTodayFeedParams {
 export const parseFeedSearchParams = (searchParams: URLSearchParams): ParsedTodayFeedParams => {
   const rawType = searchParams.get("type")?.toLowerCase();
   const contentFilter: TodayContentFilter =
-    rawType === "logs" || rawType === "post" || rawType === "posts" ? "logs" : "articles";
+    rawType === "logs" || rawType === "post" || rawType === "posts"
+      ? "logs"
+      : rawType === "syntheses" || rawType === "synthesis"
+        ? "syntheses"
+        : "articles";
 
   const rawFeed = (searchParams.get("feed") ?? searchParams.get("sort"))?.toLowerCase();
   const feedSort: TodayFeedSort = rawFeed === "trending" ? "trending" : "latest";
@@ -53,6 +57,8 @@ export const updateFeedSearchParams = (
 
   if (nextContent === "logs") {
     next.set("type", "logs");
+  } else if (nextContent === "syntheses") {
+    next.set("type", "syntheses");
   } else {
     next.delete("type");
   }

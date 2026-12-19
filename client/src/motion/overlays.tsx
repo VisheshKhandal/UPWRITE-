@@ -54,6 +54,8 @@ export function useModalFocusTrap<T extends HTMLElement = HTMLDivElement>(
     typeof containerRefOrOnClose === "function" ? internalRef : containerRefOrOnClose;
   const onClose =
     typeof containerRefOrOnClose === "function" ? containerRefOrOnClose : (maybeOnClose ?? (() => undefined));
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const previousActiveRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -75,7 +77,7 @@ export function useModalFocusTrap<T extends HTMLElement = HTMLDivElement>(
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== "Tab") return;
@@ -116,7 +118,7 @@ export function useModalFocusTrap<T extends HTMLElement = HTMLDivElement>(
         });
       }
     };
-  }, [containerRef, onClose, open]);
+  }, [containerRef, open]);
 
   return containerRef;
 }
@@ -131,8 +133,10 @@ export interface ModalDialogProps {
   ariaLabel?: string;
   ariaLabelledBy?: string;
   panelClassName?: string;
+  bodyClassName?: string;
   backdropClassName?: string;
   zIndexClassName?: string;
+  footer?: ReactNode;
   children: ReactNode;
 }
 
@@ -146,8 +150,10 @@ export const ModalDialog = ({
   ariaLabel,
   ariaLabelledBy,
   panelClassName,
+  bodyClassName,
   backdropClassName,
   zIndexClassName = "z-[80]",
+  footer,
   children
 }: ModalDialogProps) => {
   const reducedMotion = useReducedMotionPreference();
@@ -165,11 +171,16 @@ export const ModalDialog = ({
   return createPortal(
     <AnimatePresence>
       {open ? (
-        <div
+        <motion.div
+          key="modal-dialog-root"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0, pointerEvents: "none" }}
+          transition={{ duration: reducedMotion ? 0.08 : 0.16 }}
           className={cn(
-            "fixed inset-0 flex items-center justify-center p-4",
-            zIndexClassName,
-            !open && "pointer-events-none"
+            "fixed inset-0 flex items-center justify-center overflow-hidden p-3 sm:p-5",
+            !open && "pointer-events-none",
+            zIndexClassName
           )}
           role="dialog"
           aria-modal="true"
@@ -183,7 +194,11 @@ export const ModalDialog = ({
             exit="exit"
             onClick={onClose}
             aria-hidden="true"
-            className={cn("absolute inset-0 bg-black/55 backdrop-blur-xs", backdropClassName)}
+            className={cn(
+              "absolute inset-0 bg-black/50 backdrop-blur-md",
+              !open && "pointer-events-none",
+              backdropClassName
+            )}
           />
           <motion.div
             ref={panelRef}
@@ -193,23 +208,26 @@ export const ModalDialog = ({
             animate="animate"
             exit="exit"
             className={cn(
-              "surface-elevated relative z-10 w-full max-w-md rounded-xl p-5 text-content-primary shadow-elevated outline-none",
+              "glass-dialog-surface relative z-10 flex max-h-[calc(100dvh-1.5rem)] w-full max-w-md flex-col overflow-hidden rounded-2xl text-content-primary outline-none sm:max-h-[calc(100dvh-2.5rem)]",
               maxWidthClassName,
               panelClassName
             )}
           >
             {title ? (
               <>
-                <div className="flex items-start justify-between gap-4">
+                <div className="flex shrink-0 items-start justify-between gap-4 border-b border-subtle/75 px-5 py-4 sm:px-6">
                   <div className="min-w-0">
                     {eyebrow ? (
-                      <p className="text-xs font-medium text-content-accent">{eyebrow}</p>
+                      <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-content-accent">
+                        <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
+                        {eyebrow}
+                      </p>
                     ) : null}
-                    <h2 id={titleId} className={cn("type-section-title", eyebrow && "mt-1.5")}>
+                    <h2 id={titleId} className={cn("type-section-title text-lg font-semibold tracking-tight", eyebrow && "mt-1")}>
                       {title}
                     </h2>
                     {description ? (
-                      <p className="type-body mt-1.5 text-xs text-content-muted sm:text-sm">
+                      <p className="type-body mt-1 text-xs leading-5 text-content-muted sm:text-sm">
                         {description}
                       </p>
                     ) : null}
@@ -218,18 +236,32 @@ export const ModalDialog = ({
                     type="button"
                     onClick={onClose}
                     aria-label="Close dialog"
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-content-secondary transition-colors hover:bg-surface-hover hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-transparent text-content-secondary transition-[background-color,border-color,color,transform] duration-150 hover:border-subtle hover:bg-surface-hover hover:text-content-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                   >
                     <X className="h-4 w-4" aria-hidden="true" />
                   </button>
                 </div>
-                <div className="mt-4">{children}</div>
+                <div
+                  className={cn(
+                    "sidebar-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6",
+                    bodyClassName
+                  )}
+                >
+                  {children}
+                </div>
+                {footer ? (
+                  <div className="shrink-0 border-t border-subtle/75 bg-[color-mix(in_srgb,var(--bg-surface-subtle)_56%,transparent)] px-5 py-3.5 sm:px-6">
+                    {footer}
+                  </div>
+                ) : null}
               </>
             ) : (
-              children
+              <div className="sidebar-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-5 sm:p-6">
+                {children}
+              </div>
             )}
           </motion.div>
-        </div>
+        </motion.div>
       ) : null}
     </AnimatePresence>,
     document.body

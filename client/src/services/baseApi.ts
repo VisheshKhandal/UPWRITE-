@@ -27,8 +27,10 @@ const baseQueryWithRefresh: BaseQueryFn<string | FetchArgs, unknown, FetchBaseQu
   let result = await rawBaseQuery(args, api, extraOptions);
   const url = typeof args === "string" ? args : args.url;
   const isRefreshRequest = url === "/auth/refresh";
+  const skipAuthRefresh =
+    isRefreshRequest || url === "/auth/login" || url === "/auth/register" || url === "/auth/2fa/verify";
 
-  if (result.error?.status === 401 && !isRefreshRequest) {
+  if (result.error?.status === 401 && !skipAuthRefresh) {
     const refreshResult = await rawBaseQuery({ url: "/auth/refresh", method: "POST" }, api, extraOptions);
     const refreshData = refreshResult.data as ApiResponse<{ accessToken: string }> | undefined;
 
@@ -73,7 +75,9 @@ export const baseApi = createApi({
     "StudyPack",
     "ReadingProgress",
     "KnowledgeArea",
-    "Contact"
+    "Contact",
+    "Synthesis",
+    "SynthesisCollection"
   ],
   endpoints: () => ({})
 });
