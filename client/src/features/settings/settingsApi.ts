@@ -114,9 +114,10 @@ export const settingsApi = baseApi.injectEndpoints({
       transformResponse: (response: ApiResponse<User>) => unwrapResponse(response),
       invalidatesTags: ["Settings", "Auth", "User", "Feed", "Explore"]
     }),
-    resendVerification: builder.mutation<null, void>({
+    resendVerification: builder.mutation<{ sent: boolean; cooldownSeconds: number; expiresMinutes: number }, void>({
       query: () => ({ url: "/settings/verification/resend", method: "POST" }),
-      transformResponse: (response: ApiResponse<null>) => unwrapResponse(response),
+      transformResponse: (response: ApiResponse<{ sent: boolean; cooldownSeconds: number; expiresMinutes: number }>) =>
+        unwrapResponse(response),
       invalidatesTags: ["Settings"]
     }),
     deleteAccount: builder.mutation<null, { password: string; confirmation: string }>({

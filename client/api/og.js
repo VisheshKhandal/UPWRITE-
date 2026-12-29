@@ -6,10 +6,12 @@ const escapeHtml = (value = "") =>
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
 
+const CANONICAL_ORIGIN = "https://upwrite.dev";
+
 const getFrontendOrigin = (req) => {
   const proto = String(req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
   const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
-  return host ? `${proto}://${host}` : "https://upwrite.app";
+  return host ? `${proto}://${host}` : CANONICAL_ORIGIN;
 };
 
 const getBackendEndpoints = () => {
@@ -41,7 +43,7 @@ const optimizeCoverUrl = (url) => {
   return { url, type: url.endsWith(".jpg") || url.endsWith(".jpeg") ? "image/jpeg" : "image/png" };
 };
 
-const renderFallbackHtml = ({ title, description, image, imageType = "image/png", url, type = "website" }) => `<!doctype html>
+const renderFallbackHtml = ({ title, description, image, imageType = "image/png", url, canonicalUrl = url, type = "website" }) => `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
@@ -62,7 +64,7 @@ const renderFallbackHtml = ({ title, description, image, imageType = "image/png"
     <meta name="twitter:title" content="${escapeHtml(title)}" />
     <meta name="twitter:description" content="${escapeHtml(description)}" />
     <meta name="twitter:image" content="${escapeHtml(image)}" />
-    <link rel="canonical" href="${escapeHtml(url)}" />
+    <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
   </head>
   <body>
     <main>
@@ -79,12 +81,14 @@ export default async function handler(req, res) {
   const username = String(req.query?.username || "").trim();
   const slug = String(req.query?.slug || "").trim();
 
-  const pageUrl =
+  const pagePath =
     type === "profile" && username
-      ? `${frontendOrigin}/profile/${encodeURIComponent(username)}`
+      ? `/profile/${encodeURIComponent(username)}`
       : username && slug
-        ? `${frontendOrigin}/articles/${encodeURIComponent(username)}/${encodeURIComponent(slug)}`
-        : frontendOrigin;
+        ? `/articles/${encodeURIComponent(username)}/${encodeURIComponent(slug)}`
+        : "";
+  const pageUrl = pagePath ? `${frontendOrigin}${pagePath}` : frontendOrigin;
+  const canonicalUrl = pagePath ? `${CANONICAL_ORIGIN}${pagePath}` : `${CANONICAL_ORIGIN}/`;
 
   const defaultImage = `${frontendOrigin}/upwrite-og.png`;
   const endpoints = getBackendEndpoints();
@@ -145,6 +149,7 @@ export default async function handler(req, res) {
                 image: ogImg.url,
                 imageType: ogImg.type,
                 url: pageUrl,
+                canonicalUrl,
                 type: "article"
               })
             );
@@ -162,6 +167,7 @@ export default async function handler(req, res) {
       description: "Upwrite is a calm, premium knowledge-sharing platform for learners, builders, writers, and creators.",
       image: defaultImage,
       url: pageUrl,
+      canonicalUrl,
       type: "website"
     })
   );

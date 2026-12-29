@@ -5,12 +5,16 @@ interface AuthState {
   accessToken: string | null;
   user: User | null;
   initialized: boolean;
+  sessionEpoch: number;
+  studioDenied: boolean;
 }
 
 const initialState: AuthState = {
   accessToken: null,
   user: null,
-  initialized: false
+  initialized: false,
+  sessionEpoch: 0,
+  studioDenied: false
 };
 
 const authSlice = createSlice({
@@ -20,6 +24,8 @@ const authSlice = createSlice({
     setCredentials: (state, action: PayloadAction<{ accessToken: string; user?: User | null }>) => {
       state.accessToken = action.payload.accessToken;
       if (action.payload.user !== undefined) {
+        state.sessionEpoch += 1;
+        state.studioDenied = false;
         state.user = action.payload.user;
       }
     },
@@ -29,7 +35,12 @@ const authSlice = createSlice({
     setInitialized: (state, action: PayloadAction<boolean>) => {
       state.initialized = action.payload;
     },
+    denyStudio: (state) => {
+      state.studioDenied = true;
+    },
     logout: (state) => {
+      state.sessionEpoch += 1;
+      state.studioDenied = false;
       state.accessToken = null;
       state.user = null;
       state.initialized = true;
@@ -37,5 +48,5 @@ const authSlice = createSlice({
   }
 });
 
-export const { setCredentials, setCurrentUser, setInitialized, logout } = authSlice.actions;
+export const { setCredentials, setCurrentUser, setInitialized, denyStudio, logout } = authSlice.actions;
 export const authReducer = authSlice.reducer;

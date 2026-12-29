@@ -1,8 +1,9 @@
-import { Navigate, Outlet } from "react-router-dom";
+import { Navigate, Outlet, useLocation, type Location } from "react-router-dom";
 import { useAppSelector } from "../app/hooks";
 
 export const PublicOnlyRoute = () => {
   const { accessToken, initialized } = useAppSelector((state) => state.auth);
+  const location = useLocation();
 
   if (!initialized) {
     return (
@@ -12,5 +13,9 @@ export const PublicOnlyRoute = () => {
     );
   }
 
-  return accessToken ? <Navigate to="/" replace /> : <Outlet />;
+  const from = (location.state as { from?: Location } | null)?.from;
+  const resumeStudio = location.pathname === "/login" && from && /^\/admin(?:\/|$)/.test(from.pathname);
+  return accessToken
+    ? <Navigate to={resumeStudio ? { pathname: from.pathname, search: from.search, hash: from.hash } : "/"} replace />
+    : <Outlet />;
 };

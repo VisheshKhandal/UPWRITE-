@@ -6,6 +6,7 @@ declare global {
       id: string;
       role: UserRole;
       emailVerified: boolean;
+      sessionId?: string;
     }
 
     interface Request {

@@ -4,6 +4,7 @@ export enum ContactSubmissionType {
   BUG_REPORT = "bug_report",
   FEATURE_REQUEST = "feature_request",
   GENERAL_FEEDBACK = "general_feedback",
+  SUPPORT_REQUEST = "support_request",
   CREATOR_CONTACT = "creator_contact"
 }
 
@@ -26,7 +27,8 @@ export enum ContactSubmissionPriority {
 export enum ContactEmailStatus {
   PENDING = "pending",
   SENT = "sent",
-  FAILED = "failed"
+  FAILED = "failed",
+  SKIPPED = "skipped"
 }
 
 const screenshotSchema = new Schema(
@@ -111,6 +113,16 @@ const contactSubmissionSchema = new Schema(
     metadata: { type: metadataSchema, default: {} },
     emailDelivery: { type: emailDeliverySchema, default: {} },
     internalNotes: [{ type: String, trim: true, maxlength: 2000 }],
+    source: {
+      type: String,
+      enum: ["in_app", "in_app_feedback"],
+      default: "in_app",
+      required: true
+    },
+    isRead: { type: Boolean, default: false },
+    isArchived: { type: Boolean, default: false },
+    supportTicketId: { type: Schema.Types.ObjectId, ref: "SupportTicket", default: null },
+    conversationId: { type: Schema.Types.ObjectId, ref: "EmailConversation", default: null },
     duplicateOf: { type: Schema.Types.ObjectId, ref: "ContactSubmission" },
     deletedAt: Date
   },
@@ -119,6 +131,7 @@ const contactSubmissionSchema = new Schema(
 
 contactSubmissionSchema.index({ createdAt: -1 });
 contactSubmissionSchema.index({ type: 1, status: 1, createdAt: -1 });
+contactSubmissionSchema.index({ isArchived: 1, isRead: 1, createdAt: -1 });
 contactSubmissionSchema.index({ email: 1, createdAt: -1 });
 contactSubmissionSchema.index({ title: "text", message: "text", expectedBehavior: "text", actualBehavior: "text", expectedBenefit: "text" });
 

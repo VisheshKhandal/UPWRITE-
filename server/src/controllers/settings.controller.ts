@@ -68,7 +68,7 @@ export const settingsController = {
   }),
 
   updateRecovery: asyncHandler(async (req, res) => {
-    const user = await settingsService.updateRecovery(req.user!.id, req.body);
+    const user = await settingsService.updateRecovery(req.user!.id, req.body, clientContext(req));
     return sendSuccess(res, user, "Recovery settings updated");
   }),
 
@@ -78,8 +78,8 @@ export const settingsController = {
   }),
 
   resendVerification: asyncHandler(async (req, res) => {
-    await settingsService.resendVerification(req.user!.id, clientContext(req));
-    return sendSuccess(res, null, "Verification email queued");
+    const result = await settingsService.resendVerification(req.user!.id, clientContext(req));
+    return sendSuccess(res, result, "Verification code sent");
   }),
 
   exportData: asyncHandler(async (req, res) => {

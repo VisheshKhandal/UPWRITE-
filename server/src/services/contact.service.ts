@@ -1,5 +1,6 @@
 import type { UploadApiResponse } from "cloudinary";
 import { cloudinary } from "../config/cloudinary";
+import { emailConfig } from "../config/email";
 import { env } from "../config/env";
 import {
   ContactEmailStatus,
@@ -83,13 +84,17 @@ const sendSubmissionEmails = async (submissionId: string) => {
     errors.push(`confirmation: ${safeErrorMessage(error)}`);
   }
 
-  try {
-    const admin = await emailService.sendContactAdminNotification(submission);
-    update["emailDelivery.adminNotificationStatus"] = ContactEmailStatus.SENT;
-    update["emailDelivery.adminNotificationMessageId"] = admin.id;
-  } catch (error) {
-    update["emailDelivery.adminNotificationStatus"] = ContactEmailStatus.FAILED;
-    errors.push(`admin: ${safeErrorMessage(error)}`);
+  if (!emailConfig.adminEmail) {
+    update["emailDelivery.adminNotificationStatus"] = ContactEmailStatus.SKIPPED;
+  } else {
+    try {
+      const admin = await emailService.sendContactAdminNotification(submission);
+      update["emailDelivery.adminNotificationStatus"] = ContactEmailStatus.SENT;
+      update["emailDelivery.adminNotificationMessageId"] = admin.id;
+    } catch (error) {
+      update["emailDelivery.adminNotificationStatus"] = ContactEmailStatus.FAILED;
+      errors.push(`admin: ${safeErrorMessage(error)}`);
+    }
   }
 
   if (errors.length) {
@@ -126,14 +131,45 @@ export const contactService = {
 
     const user = context.userId ? await UserModel.findById(context.userId).select("name email").lean() : null;
     const submittedAt = input.metadata?.timestamp ? new Date(input.metadata.timestamp) : new Date();
+    const normalizedMessage = input.message.trim();
+    const normalizedTitle = normalizeOptional(input.title);
+
+    // Prevent accidental duplicate submissions & duplicate emails within 2 minutes.
+    const recentDuplicate = await ContactSubmissionModel.findOne({
+      type: input.type,
+      email: input.email.toLowerCase(),
+      message: normalizedMessage,
+      createdAt: { $gte: new Date(Date.now() - 2 * 60 * 1000) },
+      deletedAt: { $exists: false }
+    }).lean();
+
+    if (recentDuplicate) {
+      const emailDelivery = recentDuplicate.emailDelivery;
+      const confirmationEmailSent = emailDelivery?.confirmationStatus === ContactEmailStatus.SENT;
+      return {
+        id: String(recentDuplicate._id),
+        type: recentDuplicate.type,
+        status: recentDuplicate.status,
+        priority: recentDuplicate.priority,
+        duplicate: true,
+        emailDelivery,
+        confirmation: {
+          title: "Thanks!",
+          message: confirmationEmailSent
+            ? "Every report helps improve Upwrite. We'll review your feedback soon."
+            : "Your request was saved, and the Upwrite team can review it in Studio.",
+          emailSent: confirmationEmailSent
+        }
+      };
+    }
 
     const submission = await ContactSubmissionModel.create({
       type: input.type,
       user: context.userId,
       name: normalizeOptional(input.name) ?? user?.name,
       email: input.email,
-      title: normalizeOptional(input.title),
-      message: input.message.trim(),
+      title: normalizedTitle,
+      message: normalizedMessage,
       expectedBehavior: normalizeOptional(input.expectedBehavior),
       actualBehavior: normalizeOptional(input.actualBehavior),
       expectedBenefit: normalizeOptional(input.expectedBenefit),
@@ -154,7 +190,14 @@ export const contactService = {
       }
     });
 
-    await sendSubmissionEmails(String(submission._id));
+    try {
+      await sendSubmissionEmails(String(submission._id));
+    } catch (emailErr) {
+      console.warn("[contact] Unexpected error during submission email dispatch", {
+        submissionId: String(submission._id),
+        reason: safeErrorMessage(emailErr)
+      });
+    }
 
     const fresh = await ContactSubmissionModel.findById(submission._id).lean();
     const emailDelivery = fresh?.emailDelivery;

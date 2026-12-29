@@ -7,17 +7,20 @@ import {
   hashToken,
   refreshTokenExpiryDate,
   signAccessToken,
+  signEmailLoginChallengeToken,
+  signEmailVerificationToken,
   signRefreshToken,
   signTwoFactorChallengeToken,
+  verifyEmailLoginChallengeToken,
   verifyRefreshToken,
   verifyTwoFactorChallengeToken
 } from "../utils/tokens";
 import { verifyTotp } from "../utils/totp";
-
-interface ClientContext {
-  userAgent?: string;
-  ipAddress?: string;
-}
+import {
+  accountSecurityEmailService,
+  recordSecurityEvent,
+  type ClientContext
+} from "./accountSecurityEmail.service";
 
 const publicUserFields =
   "name username email role emailVerified avatar bio skills interests socialLinks stats appearanceSettings privacySettings securitySettings.recoveryEmail securitySettings.recoveryEmailVerified securitySettings.emailAlerts securitySettings.inAppNotifications securitySettings.twoFactorEnabled onboarding introCompleted createdAt";
@@ -35,6 +38,7 @@ interface OAuthIdentity {
   providerId: string;
   name: string;
   email: string;
+  emailVerified: boolean;
 }
 
 const asAuthUser = (user: unknown): AuthUser => {
@@ -44,46 +48,6 @@ const asAuthUser = (user: unknown): AuthUser => {
     role: item.role ?? UserRole.USER,
     emailVerified: Boolean(item.emailVerified)
   };
-};
-
-const parseUserAgent = (userAgent = "Unknown") => {
-  const browser =
-    userAgent.match(/Edg\/[\d.]+/)?.[0].replace("/", " ") ??
-    userAgent.match(/Chrome\/[\d.]+/)?.[0].replace("/", " ") ??
-    userAgent.match(/Firefox\/[\d.]+/)?.[0].replace("/", " ") ??
-    userAgent.match(/Safari\/[\d.]+/)?.[0].replace("/", " ") ??
-    "Unknown browser";
-  const os = /Windows/i.test(userAgent)
-    ? "Windows"
-    : /Mac OS|Macintosh/i.test(userAgent)
-      ? "macOS"
-      : /Android/i.test(userAgent)
-        ? "Android"
-        : /iPhone|iPad/i.test(userAgent)
-          ? "iOS"
-          : /Linux/i.test(userAgent)
-            ? "Linux"
-            : "Unknown OS";
-  const device = /Mobile|Android|iPhone/i.test(userAgent) ? "Mobile device" : "Desktop device";
-  return { browser, os, device };
-};
-
-const recordSecurityEvent = async (
-  type: SecurityEventType,
-  context: ClientContext,
-  userId?: unknown,
-  emailOrUsername?: string,
-  metadata: Record<string, unknown> = {}
-) => {
-  await SecurityEventModel.create({
-    user: userId,
-    emailOrUsername,
-    type,
-    ...parseUserAgent(context.userAgent),
-    ipAddress: context.ipAddress,
-    location: context.ipAddress ? "Location unavailable" : undefined,
-    metadata
-  });
 };
 
 const usernameBaseFromIdentity = (name: string, email: string) => {
@@ -118,11 +82,10 @@ const issueTokenPair = async (user: AuthUser, context: ClientContext) => {
     role: user.role,
     emailVerified: user.emailVerified
   };
-  const accessToken = signAccessToken(payload);
   const refreshToken = signRefreshToken(payload);
   const tokenHash = hashToken(refreshToken);
 
-  await RefreshTokenModel.create({
+  const session = await RefreshTokenModel.create({
     user: user._id,
     tokenHash,
     userAgent: context.userAgent,
@@ -130,6 +93,10 @@ const issueTokenPair = async (user: AuthUser, context: ClientContext) => {
     expiresAt: refreshTokenExpiryDate()
   });
 
+  const accessToken = signAccessToken({
+    ...payload,
+    ...(user.role === UserRole.ADMIN ? { sessionId: String(session._id) } : {})
+  });
   return { accessToken, refreshToken };
 };
 
@@ -149,21 +116,57 @@ export const authService = {
       username: input.username,
       email: input.email,
       passwordHash,
+      emailVerified: false,
+      emailVerificationRequired: true,
       introCompleted: false,
       onboarding: { required: false, completed: true, completedAt: new Date() }
+    });
+
+    const verification = await accountSecurityEmailService.sendVerificationOtpForUser({
+      userId: String(user._id),
+      context,
+      enforceCooldown: false,
+      throwOnEmailError: false
+    });
+
+    const publicUser = await UserModel.findById(user._id).select(publicUserFields).lean();
+
+    return {
+      requiresEmailVerification: true as const,
+      verificationToken: signEmailVerificationToken(String(user._id)),
+      user: publicUser,
+      verification
+    };
+  },
+
+  async verifyEmail(userId: string, code: string, context: ClientContext) {
+    const { user, alreadyVerified } = await accountSecurityEmailService.verifyEmailOtpForUser({
+      userId,
+      code,
+      context
     });
 
     const tokens = await issueTokenPair(asAuthUser(user), context);
     const publicUser = await UserModel.findById(user._id).select(publicUserFields).lean();
 
-    return { user: publicUser, ...tokens };
+    return { user: publicUser, ...tokens, alreadyVerified };
+  },
+
+  async resendVerification(userId: string, context: ClientContext) {
+    return accountSecurityEmailService.sendVerificationOtpForUser({
+      userId,
+      context,
+      enforceCooldown: true,
+      throwOnEmailError: true
+    });
   },
 
   async login(input: { emailOrUsername: string; password: string }, context: ClientContext) {
     const identifier = input.emailOrUsername.toLowerCase();
     const user = await UserModel.findOne({
       $or: [{ email: identifier }, { username: identifier }],
-      deletedAt: { $exists: false }
+      deletedAt: { $exists: false },
+      suspendedAt: { $exists: false }
     }).select("+passwordHash");
 
     if (!user) {
@@ -189,26 +192,118 @@ export const authService = {
       }
       throw new AppError("Invalid credentials", 401);
     }
+    if (user.emailVerificationRequired && !user.emailVerified) {
+      const verification = await accountSecurityEmailService.ensureVerificationOtpOnLogin({
+        userId: String(user._id),
+        context
+      });
+      return {
+        requiresEmailVerification: true as const,
+        verificationToken: signEmailVerificationToken(String(user._id)),
+        email: String(user.email),
+        verificationEmailSent: verification.sent,
+        cooldownSeconds: verification.cooldownSeconds
+      };
+    }
+
     if (user.securitySettings?.twoFactorEnabled) {
       return {
         requiresTwoFactor: true as const,
         challengeToken: signTwoFactorChallengeToken(String(user._id))
       };
     }
-    const seenDevice = await RefreshTokenModel.exists({
-      user: user._id,
-      userAgent: context.userAgent,
-      revokedAt: { $exists: false }
-    });
+
+    const hadPriorLogin = Boolean(user.lastLoginAt);
+    const seenDevice = context.userAgent
+      ? await RefreshTokenModel.exists({
+          user: user._id,
+          userAgent: context.userAgent,
+          revokedAt: { $exists: false }
+        })
+      : true;
+
     user.lastLoginAt = new Date();
     await user.save();
 
     const tokens = await issueTokenPair(asAuthUser(user), context);
-    
+
     const publicUser = await UserModel.findById(user._id).select(publicUserFields).lean();
     await recordSecurityEvent(SecurityEventType.LOGIN_SUCCESS, context, user._id, identifier);
-    if (!seenDevice) {
-      await recordSecurityEvent(SecurityEventType.NEW_DEVICE_LOGIN, context, user._id, identifier);
+
+    if (hadPriorLogin && context.userAgent && !seenDevice) {
+      const newDeviceEvent = await recordSecurityEvent(SecurityEventType.NEW_DEVICE_LOGIN, context, user._id, identifier);
+      await accountSecurityEmailService.sendSecurityAlertSafe({
+        userId: String(user._id),
+        email: String(user.email),
+        name: user.name ? String(user.name) : undefined,
+        emailAlertsEnabled:
+          typeof user.securitySettings?.emailAlerts === "boolean" ? user.securitySettings.emailAlerts : undefined,
+        eventId: String(newDeviceEvent._id),
+        type: SecurityEventType.NEW_DEVICE_LOGIN,
+        context
+      });
+    }
+
+    return { user: publicUser, ...tokens };
+  },
+
+  async requestEmailLogin(email: string, context: ClientContext) {
+    return accountSecurityEmailService.requestEmailLoginOtp(email, context);
+  },
+
+  async resendEmailLogin(challengeToken: string, context: ClientContext) {
+    let payload: ReturnType<typeof verifyEmailLoginChallengeToken>;
+    try {
+      payload = verifyEmailLoginChallengeToken(challengeToken);
+    } catch {
+      throw new AppError("Your sign-in session expired. Enter your email again.", 401);
+    }
+    const result = await accountSecurityEmailService.requestEmailLoginOtp(payload.email, context);
+    return {
+      ...result,
+      challengeToken: signEmailLoginChallengeToken(payload.email)
+    };
+  },
+
+  async verifyEmailLogin(input: { challengeToken: string; code: string }, context: ClientContext) {
+    const { user } = await accountSecurityEmailService.verifyEmailLoginOtp(input, context);
+
+    if (user.securitySettings?.twoFactorEnabled) {
+      return {
+        requiresTwoFactor: true as const,
+        challengeToken: signTwoFactorChallengeToken(String(user._id))
+      };
+    }
+
+    const email = String(user.email).toLowerCase();
+    const hadPriorLogin = Boolean(user.lastLoginAt);
+    const seenDevice = context.userAgent
+      ? await RefreshTokenModel.exists({
+          user: user._id,
+          userAgent: context.userAgent,
+          revokedAt: { $exists: false }
+        })
+      : true;
+
+    user.lastLoginAt = new Date();
+    await user.save();
+
+    const tokens = await issueTokenPair(asAuthUser(user), context);
+    const publicUser = await UserModel.findById(user._id).select(publicUserFields).lean();
+    await recordSecurityEvent(SecurityEventType.LOGIN_SUCCESS, context, user._id, email, { method: "email_otp" });
+
+    if (hadPriorLogin && context.userAgent && !seenDevice) {
+      const newDeviceEvent = await recordSecurityEvent(SecurityEventType.NEW_DEVICE_LOGIN, context, user._id, email);
+      await accountSecurityEmailService.sendSecurityAlertSafe({
+        userId: String(user._id),
+        email,
+        name: user.name ? String(user.name) : undefined,
+        emailAlertsEnabled:
+          typeof user.securitySettings?.emailAlerts === "boolean" ? user.securitySettings.emailAlerts : undefined,
+        eventId: String(newDeviceEvent._id),
+        type: SecurityEventType.NEW_DEVICE_LOGIN,
+        context
+      });
     }
 
     return { user: publicUser, ...tokens };
@@ -222,9 +317,11 @@ export const authService = {
       throw new AppError("Two-factor verification session expired. Please sign in again.", 401);
     }
 
-    const user = await UserModel.findOne({ _id: payload.sub, deletedAt: { $exists: false } }).select(
-      "+securitySettings.twoFactorSecret +securitySettings.backupCodes"
-    );
+    const user = await UserModel.findOne({
+      _id: payload.sub,
+      deletedAt: { $exists: false },
+      suspendedAt: { $exists: false }
+    }).select("+securitySettings.twoFactorSecret +securitySettings.backupCodes");
 
     if (!user || !user.securitySettings?.twoFactorEnabled) {
       throw new AppError("Two-factor verification is not active for this account", 401);
@@ -251,31 +348,69 @@ export const authService = {
       throw new AppError("Invalid two-factor authentication code", 401);
     }
 
-    const seenDevice = await RefreshTokenModel.exists({
-      user: user._id,
-      userAgent: context.userAgent,
-      revokedAt: { $exists: false }
-    });
+    if (user.emailVerificationRequired && !user.emailVerified) {
+      const verification = await accountSecurityEmailService.ensureVerificationOtpOnLogin({
+        userId: String(user._id),
+        context
+      });
+      return {
+        requiresEmailVerification: true as const,
+        verificationToken: signEmailVerificationToken(String(user._id)),
+        email: String(user.email),
+        verificationEmailSent: verification.sent,
+        cooldownSeconds: verification.cooldownSeconds
+      };
+    }
+
+    const hadPriorLogin = Boolean(user.lastLoginAt);
+    const seenDevice = context.userAgent
+      ? await RefreshTokenModel.exists({
+          user: user._id,
+          userAgent: context.userAgent,
+          revokedAt: { $exists: false }
+        })
+      : true;
+
     user.lastLoginAt = new Date();
     await user.save();
 
     const tokens = await issueTokenPair(asAuthUser(user), context);
     const publicUser = await UserModel.findById(user._id).select(publicUserFields).lean();
     await recordSecurityEvent(SecurityEventType.LOGIN_SUCCESS, context, user._id, email, { method: "2fa" });
-    if (!seenDevice) {
-      await recordSecurityEvent(SecurityEventType.NEW_DEVICE_LOGIN, context, user._id, email);
+
+    if (hadPriorLogin && context.userAgent && !seenDevice && email) {
+      const newDeviceEvent = await recordSecurityEvent(SecurityEventType.NEW_DEVICE_LOGIN, context, user._id, email);
+      await accountSecurityEmailService.sendSecurityAlertSafe({
+        userId: String(user._id),
+        email,
+        name: user.name ? String(user.name) : undefined,
+        emailAlertsEnabled:
+          typeof user.securitySettings?.emailAlerts === "boolean" ? user.securitySettings.emailAlerts : undefined,
+        eventId: String(newDeviceEvent._id),
+        type: SecurityEventType.NEW_DEVICE_LOGIN,
+        context
+      });
     }
 
     return { user: publicUser, ...tokens };
   },
 
   async loginWithOAuth(identity: OAuthIdentity, context: ClientContext) {
+    if (!identity.emailVerified) {
+      throw new AppError("OAuth provider did not verify this email address", 400);
+    }
+
     const email = identity.email.toLowerCase();
     let user = await UserModel.findOne({
       $or: [{ provider: identity.provider, providerId: identity.providerId }, { email }],
       deletedAt: { $exists: false }
     });
 
+    if (user?.suspendedAt) {
+      throw new AppError("This account is currently suspended", 403);
+    }
+
+    const isNewlyVerifiedActivation = !user || !user.emailVerified;
 
     if (!user) {
       user = await UserModel.create({
@@ -285,17 +420,36 @@ export const authService = {
         provider: identity.provider,
         providerId: identity.providerId,
         emailVerified: true,
+        emailVerificationRequired: false,
+        emailVerifiedAt: new Date(),
         introCompleted: false,
         onboarding: { required: false, completed: true, completedAt: new Date() }
       });
-    } else if (!user.providerId || user.provider !== identity.provider) {
+    } else {
+      const wasUnverified = !user.emailVerified;
+      if (wasUnverified) {
+        // Prevent pre-hijacking: an unverified local password must not survive once an OAuth provider verifies ownership.
+        user.passwordHash = undefined;
+        await RefreshTokenModel.updateMany(
+          { user: user._id, revokedAt: { $exists: false } },
+          { $set: { revokedAt: new Date() } }
+        );
+      }
       user.provider = identity.provider;
       user.providerId = identity.providerId;
       user.emailVerified = true;
+      user.emailVerificationRequired = false;
+      if (wasUnverified || !user.emailVerifiedAt) {
+        user.emailVerifiedAt = new Date();
+      }
     }
 
     user.lastLoginAt = new Date();
     await user.save();
+
+    if (isNewlyVerifiedActivation) {
+      await accountSecurityEmailService.sendWelcomeEmailIfEligible(String(user._id));
+    }
 
     const tokens = await issueTokenPair(asAuthUser(user), context);
     const publicUser = await UserModel.findById(user._id).select(publicUserFields).lean();
@@ -322,7 +476,7 @@ export const authService = {
     }
 
     const user = await UserModel.findById(payload.sub);
-    if (!user || user.deletedAt) {
+    if (!user || user.deletedAt || user.suspendedAt) {
       throw new AppError("User no longer exists", 401);
     }
 
@@ -356,13 +510,14 @@ export const authService = {
     return user;
   },
 
-  async forgotPassword(email: string) {
-    const user = await UserModel.exists({ email });
-    // In production this should enqueue an email job. The neutral response prevents account enumeration.
-    return { emailQueued: Boolean(user) };
+  async forgotPassword(email: string, context: ClientContext = {}, appUrlOverride?: string) {
+    return accountSecurityEmailService.requestPasswordReset(email, context, appUrlOverride);
   },
 
-  async resetPassword() {
-    throw new AppError("Password reset email flow is prepared but not wired to an email provider yet", 501);
+  async resetPassword(input: { token: string; password: string }, context: ClientContext = {}) {
+    return accountSecurityEmailService.resetPasswordWithToken(
+      { token: input.token, newPassword: input.password },
+      context
+    );
   }
 };

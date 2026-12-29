@@ -46,3 +46,4 @@ export const updatePortfolioSchema = z.object({
 });
 
 export type UpdatePortfolioInput = z.infer<typeof updatePortfolioSchema>["body"];
+export type UpdateProfileInput = z.infer<typeof updateProfileSchema>["body"];

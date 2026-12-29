@@ -41,7 +41,10 @@ export const applySecurityMiddleware = (app: Express) => {
   );
   app.use(compression());
   app.use(cookieParser());
-  app.use(morgan(env.isProduction ? "combined" : "dev"));
+  app.use(morgan(env.isProduction ? "combined" : "dev", {
+    // Mounted routers can rewrite req.path before Morgan evaluates the skip callback.
+    skip: (req) => req.originalUrl.toLowerCase().startsWith(`/api/${env.API_VERSION.toLowerCase()}/admin/`)
+  }));
   app.use(
     rateLimit({
       windowMs: env.RATE_LIMIT_WINDOW_MS,

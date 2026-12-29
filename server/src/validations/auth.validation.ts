@@ -44,6 +44,37 @@ export const resetPasswordSchema = z.object({
   })
 });
 
+export const verifyEmailOtpSchema = z.object({
+  body: z.object({
+    code: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, "Enter the 6-digit verification code")
+  })
+});
+
+export const requestEmailLoginSchema = z.object({
+  body: z.object({
+    email: z.string().trim().email("Enter a valid email address").transform((value) => value.toLowerCase())
+  })
+});
+
+export const resendEmailLoginSchema = z.object({
+  body: z.object({
+    challengeToken: z.string().min(10, "Login session expired. Enter your email again.")
+  })
+});
+
+export const verifyEmailLoginSchema = z.object({
+  body: z.object({
+    challengeToken: z.string().min(10, "Login session expired. Enter your email again."),
+    code: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, "Enter the 6-digit login code")
+  })
+});
+
 export const verifyTwoFactorLoginSchema = z.object({
   body: z.object({
     challengeToken: z.string().min(10),

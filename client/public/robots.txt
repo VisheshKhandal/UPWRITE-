@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /settings/
+Disallow: /admin/
+Disallow: /studio/
+
+Sitemap: https://upwrite.dev/sitemap.xml

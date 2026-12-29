@@ -1819,3 +1819,54 @@ html[data-motion="reduced"] [data-vt-returned="true"] {
   animation: none;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-primary) 45%, transparent);
 }
+
+/* ==========================================================================
+   AUTH SHELL: SPACIOUS 100DVH COMPOSITION
+   ========================================================================== */
+
+.font-editorial-serif {
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif;
+}
+
+.auth-shell {
+  min-height: 100dvh;
+}
+
+.auth-left-pane {
+  min-height: 100dvh;
+  padding-block: 2rem;
+}
+
+@media (min-width: 1024px) {
+  .auth-shell {
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  .auth-left-pane {
+    height: 100dvh;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding-block: 2.5rem;
+  }
+}
+
+@media (max-height: 760px) {
+  .auth-left-pane {
+    padding-block: 1.5rem;
+  }
+
+  .auth-brand-header {
+    margin-bottom: 1.25rem !important;
+  }
+
+  .auth-section-gap {
+    margin-top: 1.25rem !important;
+  }
+
+  .auth-divider {
+    margin-block: 1rem !important;
+  }
+}

@@ -5,6 +5,7 @@ import { FollowModel } from "../models/Follow";
 import { AppError } from "../utils/AppError";
 import { getPagination, paginationMeta } from "../utils/pagination";
 import type { Request } from "express";
+import type { UpdateProfileInput } from "../validations/user.validation";
 
 const profileFields =
   "name username email avatar bio skills interests socialLinks stats privacySettings createdAt";
@@ -66,18 +67,16 @@ export const userService = {
     };
   },
 
-  async updateProfile(userId: string, input: Record<string, unknown>) {
+  async updateProfile(userId: string, { name, bio, skills, interests, socialLinks }: UpdateProfileInput) {
     const user = await UserModel.findByIdAndUpdate(
       userId,
       {
         $set: {
-          ...input,
-          ...(Array.isArray(input.skills)
-            ? { skills: input.skills.map((item) => String(item).toLowerCase()) }
-            : {}),
-          ...(Array.isArray(input.interests)
-            ? { interests: input.interests.map((item) => String(item).toLowerCase()) }
-            : {})
+          name,
+          bio,
+          socialLinks,
+          skills: skills?.map((item) => item.toLowerCase()),
+          interests: interests?.map((item) => item.toLowerCase())
         }
       },
       { new: true, runValidators: true }

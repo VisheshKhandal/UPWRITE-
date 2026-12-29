@@ -161,6 +161,13 @@ const userSchema = new Schema(
       default: UserRole.USER
     },
     emailVerified: { type: Boolean, default: false },
+    emailVerificationRequired: { type: Boolean, default: false },
+    emailVerifiedAt: Date,
+    welcomeEmailSentAt: Date,
+    lastVerificationEmailSentAt: Date,
+    lastEmailLoginSentAt: Date,
+    lastPasswordResetEmailSentAt: Date,
+    suspendedAt: Date,
     avatar: {
       url: String,
       publicId: String

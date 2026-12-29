@@ -13,7 +13,11 @@ export enum SecurityEventType {
   SESSION_REVOKED = "session_revoked",
   ACCOUNT_DELETION_REQUESTED = "account_deletion_requested",
   DATA_EXPORT_REQUESTED = "data_export_requested",
-  VERIFICATION_EMAIL_SENT = "verification_email_sent"
+  VERIFICATION_EMAIL_SENT = "verification_email_sent",
+  EMAIL_LOGIN_OTP_SENT = "email_login_otp_sent",
+  EMAIL_VERIFIED = "email_verified",
+  PASSWORD_RESET_REQUESTED = "password_reset_requested",
+  RECOVERY_EMAIL_UPDATED = "recovery_email_updated"
 }
 
 const securityEventSchema = new Schema(

@@ -10,37 +10,15 @@ import { SecurityEventModel, SecurityEventType } from "../models/SecurityEvent";
 import { UserModel } from "../models/User";
 import { AppError } from "../utils/AppError";
 import { hashToken } from "../utils/tokens";
-
-interface ClientContext {
-  userAgent?: string;
-  ipAddress?: string;
-}
+import {
+  accountSecurityEmailService,
+  parseUserAgent,
+  recordSecurityEvent,
+  type ClientContext
+} from "./accountSecurityEmail.service";
 
 const publicUserFields =
   "name username email role emailVerified avatar bio skills interests socialLinks stats appearanceSettings privacySettings securitySettings.recoveryEmail securitySettings.recoveryEmailVerified securitySettings.emailAlerts securitySettings.inAppNotifications securitySettings.twoFactorEnabled onboarding createdAt";
-
-
-const parseUserAgent = (userAgent = "Unknown") => {
-  const browser =
-    userAgent.match(/Edg\/[\d.]+/)?.[0].replace("/", " ") ??
-    userAgent.match(/Chrome\/[\d.]+/)?.[0].replace("/", " ") ??
-    userAgent.match(/Firefox\/[\d.]+/)?.[0].replace("/", " ") ??
-    userAgent.match(/Safari\/[\d.]+/)?.[0].replace("/", " ") ??
-    "Unknown browser";
-  const os = /Windows/i.test(userAgent)
-    ? "Windows"
-    : /Mac OS|Macintosh/i.test(userAgent)
-      ? "macOS"
-      : /Android/i.test(userAgent)
-        ? "Android"
-        : /iPhone|iPad/i.test(userAgent)
-          ? "iOS"
-          : /Linux/i.test(userAgent)
-            ? "Linux"
-            : "Unknown OS";
-  const device = /Mobile|Android|iPhone/i.test(userAgent) ? "Mobile device" : "Desktop device";
-  return { browser, os, device };
-};
 
 const createSecurityEvent = async (
   userId: string | undefined,
@@ -48,20 +26,7 @@ const createSecurityEvent = async (
   context: ClientContext,
   metadata: Record<string, unknown> = {},
   emailOrUsername?: string
-) => {
-  const parsed = parseUserAgent(context.userAgent);
-  await SecurityEventModel.create({
-    user: userId,
-    emailOrUsername,
-    type,
-    ...parsed,
-    ipAddress: context.ipAddress,
-    location: context.ipAddress ? "Location unavailable" : undefined,
-    metadata
-  });
-};
-
-
+) => recordSecurityEvent(type, context, userId, emailOrUsername, metadata);
 
 const createBackupCodes = async () => {
   const codes = Array.from({ length: 10 }, () => crypto.randomBytes(4).toString("hex").toUpperCase());
@@ -153,12 +118,22 @@ export const settingsService = {
   async updatePassword(userId: string, input: { currentPassword: string; newPassword: string }, context: ClientContext) {
     const user = await UserModel.findById(userId).select("+passwordHash");
     if (!user) throw new AppError("User not found", 404);
+    if (!user.passwordHash) {
+      throw new AppError("This account uses social sign-in. Use Forgot password to set a password.", 400);
+    }
     const valid = await bcrypt.compare(input.currentPassword, String(user.passwordHash));
     if (!valid) throw new AppError("Current password is incorrect", 400);
     user.passwordHash = await bcrypt.hash(input.newPassword, 12);
     await user.save();
     await RefreshTokenModel.updateMany({ user: userId, revokedAt: { $exists: false } }, { $set: { revokedAt: new Date() } });
-    await createSecurityEvent(userId, SecurityEventType.PASSWORD_CHANGED, context);
+    const event = await createSecurityEvent(userId, SecurityEventType.PASSWORD_CHANGED, context, { method: "settings" });
+    await accountSecurityEmailService.sendPasswordChangedNotification({
+      userId: String(user._id),
+      email: String(user.email),
+      name: user.name ? String(user.name) : undefined,
+      context,
+      eventId: String(event._id)
+    });
   },
 
   async listSessions(userId: string, refreshToken?: string) {
@@ -199,7 +174,17 @@ export const settingsService = {
       { new: true, runValidators: true }
     ).select(publicUserFields);
     if (!user) throw new AppError("User not found", 404);
-    await createSecurityEvent(userId, SecurityEventType.TWO_FACTOR_ENABLED, context);
+    const event = await createSecurityEvent(userId, SecurityEventType.TWO_FACTOR_ENABLED, context);
+    await accountSecurityEmailService.sendSecurityAlertSafe({
+      userId: String(user._id),
+      email: String(user.email),
+      name: user.name ? String(user.name) : undefined,
+      emailAlertsEnabled:
+        typeof user.securitySettings?.emailAlerts === "boolean" ? user.securitySettings.emailAlerts : undefined,
+      eventId: String(event._id),
+      type: SecurityEventType.TWO_FACTOR_ENABLED,
+      context
+    });
     return { user, backupCodes: backup.codes };
   },
 
@@ -212,7 +197,17 @@ export const settingsService = {
     user.set("securitySettings.twoFactorSecret", undefined);
     user.set("securitySettings.backupCodes", []);
     await user.save();
-    await createSecurityEvent(userId, SecurityEventType.TWO_FACTOR_DISABLED, context);
+    const event = await createSecurityEvent(userId, SecurityEventType.TWO_FACTOR_DISABLED, context);
+    await accountSecurityEmailService.sendSecurityAlertSafe({
+      userId: String(user._id),
+      email: String(user.email),
+      name: user.name ? String(user.name) : undefined,
+      emailAlertsEnabled:
+        typeof user.securitySettings?.emailAlerts === "boolean" ? user.securitySettings.emailAlerts : undefined,
+      eventId: String(event._id),
+      type: SecurityEventType.TWO_FACTOR_DISABLED,
+      context
+    });
     return UserModel.findById(userId).select(publicUserFields);
   },
 
@@ -229,8 +224,19 @@ export const settingsService = {
     return backup.codes;
   },
 
-  async updateRecovery(userId: string, input: { recoveryEmail?: string; emailAlerts?: boolean; inAppNotifications?: boolean }) {
+  async updateRecovery(
+    userId: string,
+    input: { recoveryEmail?: string; emailAlerts?: boolean; inAppNotifications?: boolean },
+    context: ClientContext = {}
+  ) {
+    const existing = await UserModel.findById(userId).select("email name securitySettings");
+    if (!existing) throw new AppError("User not found", 404);
+
     const update: Record<string, unknown> = {};
+    const recoveryChanged =
+      input.recoveryEmail !== undefined &&
+      input.recoveryEmail !== (existing.securitySettings?.recoveryEmail ?? "");
+
     if (input.recoveryEmail !== undefined) {
       update["securitySettings.recoveryEmail"] = input.recoveryEmail;
       update["securitySettings.recoveryEmailVerified"] = false;
@@ -239,6 +245,24 @@ export const settingsService = {
     if (input.inAppNotifications !== undefined) update["securitySettings.inAppNotifications"] = input.inAppNotifications;
     const user = await UserModel.findByIdAndUpdate(userId, { $set: update }, { new: true, runValidators: true }).select(publicUserFields);
     if (!user) throw new AppError("User not found", 404);
+
+    if (recoveryChanged) {
+      const event = await createSecurityEvent(userId, SecurityEventType.RECOVERY_EMAIL_UPDATED, context, {
+        configured: Boolean(input.recoveryEmail)
+      });
+      await accountSecurityEmailService.sendSecurityAlertSafe({
+        userId: String(user._id),
+        email: String(user.email),
+        name: user.name ? String(user.name) : undefined,
+        emailAlertsEnabled:
+          typeof user.securitySettings?.emailAlerts === "boolean" ? user.securitySettings.emailAlerts : undefined,
+        eventId: String(event._id),
+        type: SecurityEventType.RECOVERY_EMAIL_UPDATED,
+        context,
+        details: [["Recovery email", input.recoveryEmail ? input.recoveryEmail : "Removed"]]
+      });
+    }
+
     return user;
   },
 
@@ -269,7 +293,12 @@ export const settingsService = {
   },
 
   async resendVerification(userId: string, context: ClientContext) {
-    await createSecurityEvent(userId, SecurityEventType.VERIFICATION_EMAIL_SENT, context);
+    return accountSecurityEmailService.sendVerificationOtpForUser({
+      userId,
+      context,
+      enforceCooldown: true,
+      throwOnEmailError: true
+    });
   },
 
   async exportData(userId: string, format: "json" | "csv", context: ClientContext) {

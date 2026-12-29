@@ -1,15 +1,19 @@
 import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useParams } from "react-router-dom";
+import { useAppSelector } from "../app/hooks";
 import { RootLayout } from "../layouts/RootLayout";
 import { AuthLayout } from "../layouts/AuthLayout";
 import { ReaderLayout } from "../layouts/ReaderLayout";
 import { AppLayout } from "../layouts/AppLayout";
 import { ProtectedRoute } from "./ProtectedRoute";
+import { AdminRoute } from "./AdminRoute";
 import { PublicOnlyRoute } from "./PublicOnlyRoute";
 import { ArticleDetailSkeleton } from "../components/article/ArticleDetailSkeleton";
 
 const LoginPage = lazy(() => import("../pages/auth/LoginPage"));
+const LandingPage = lazy(() => import("../pages/landing/LandingPage"));
 const RegisterPage = lazy(() => import("../pages/auth/RegisterPage"));
+const VerifyEmailPage = lazy(() => import("../pages/auth/VerifyEmailPage"));
 const ForgotPasswordPage = lazy(() => import("../pages/auth/ForgotPasswordPage"));
 const ResetPasswordPage = lazy(() => import("../pages/auth/ResetPasswordPage"));
 const FeedPage = lazy(() => import("../pages/feed/FeedPage"));
@@ -29,6 +33,15 @@ const SynthesisPage = lazy(() => import("../pages/synthesis/SynthesisPage"));
 const SynthesisWorkspacePage = lazy(() => import("../pages/synthesis/SynthesisWorkspacePage"));
 const PublicSynthesisPage = lazy(() => import("../pages/synthesis/PublicSynthesisPage"));
 const IntroPage = lazy(() => import("../pages/intro/IntroPage"));
+const AdminLayout = lazy(() => import("../pages/admin/AdminLayout"));
+const AdminOverview = lazy(() => import("../pages/admin/AdminOverview"));
+const AdminInbox = lazy(() => import("../pages/admin/AdminInbox"));
+const AdminSentPage = lazy(() => import("../pages/admin/AdminSentPage"));
+const AdminDraftsPage = lazy(() => import("../pages/admin/AdminDraftsPage"));
+const AdminSubmissionsPage = lazy(() => import("../pages/admin/AdminSubmissionsPage"));
+const AdminConversationPage = lazy(() => import("../pages/admin/AdminConversationPage"));
+const TicketListPage = lazy(() => import("../pages/admin/TicketListPage"));
+const TicketDetailPage = lazy(() => import("../pages/admin/TicketDetailPage"));
 
 const LegacyProfileRedirect = () => {
   const { username = "" } = useParams();
@@ -41,11 +54,20 @@ const PageLoader = () => (
   </div>
 );
 
+const RootEntry = () => {
+  const accessToken = useAppSelector((state) => state.auth.accessToken);
+  return accessToken ? <AppLayout /> : <LandingPage />;
+};
+
 export const AppRouter = () => (
   <BrowserRouter>
     <Suspense fallback={<PageLoader />}>
       <Routes>
         <Route element={<RootLayout />}>
+          <Route element={<AuthLayout />}>
+            <Route path="/verify-email" element={<VerifyEmailPage />} />
+          </Route>
+
           <Route element={<PublicOnlyRoute />}>
             <Route element={<AuthLayout />}>
               <Route path="/login" element={<LoginPage />} />
@@ -70,8 +92,27 @@ export const AppRouter = () => (
             <Route path="/intro" element={<IntroPage />} />
           </Route>
 
-          <Route element={<AppLayout />}>
+          <Route element={<AdminRoute />}>
+            <Route path="/admin" element={<AdminLayout />}>
+              <Route index element={<AdminOverview />} />
+              <Route path="sent" element={<AdminSentPage />} />
+              <Route path="drafts" element={<AdminDraftsPage />} />
+              <Route path="submissions/type/:type/:id?" element={<AdminSubmissionsPage />} />
+              <Route path="submissions/:id?" element={<AdminSubmissionsPage />} />
+              <Route path="conversations/:id" element={<AdminConversationPage />} />
+              <Route path="tickets" element={<TicketListPage />} />
+              <Route path="tickets/status/:status" element={<TicketListPage />} />
+              <Route path="tickets/view/:id" element={<TicketDetailPage />} />
+              <Route path=":folder/:id?" element={<AdminInbox />} />
+              <Route path="*" element={<Navigate to="/admin" replace />} />
+            </Route>
+          </Route>
+
+          <Route path="/" element={<RootEntry />}>
             <Route index element={<FeedPage />} />
+          </Route>
+
+          <Route element={<AppLayout />}>
             <Route path="/today" element={<FeedPage />} />
             <Route path="/read" element={<SearchPage />} />
             <Route path="/profile/:username" element={<ProfilePage />} />

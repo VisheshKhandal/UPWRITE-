@@ -273,7 +273,7 @@ export const callOpenRouterMessages = async ({
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
-          "HTTP-Referer": env.CLIENT_ORIGIN,
+          "HTTP-Referer": env.CLIENT_URL || env.CLIENT_ORIGIN,
           "X-Title": "Upwrite"
         },
         body: JSON.stringify(payload),

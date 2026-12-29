@@ -51,7 +51,7 @@
       "destination": "/api/og?type=profile&username=:username"
     },
     {
-      "source": "/((?!api/|share/|assets/|sw\\.js|workbox-.*\\.js|manifest\\.webmanifest|favicon.*|apple-touch-icon\\.png|android-chrome-.*\\.png|maskable-icon-.*\\.png|upwrite-og\\.png|UPWRITE.*\\.png).*)",
+      "source": "/((?!api/|share/|assets/|sw\\.js|workbox-.*\\.js|manifest\\.webmanifest|robots\\.txt|sitemap\\.xml|favicon.*|apple-touch-icon\\.png|android-chrome-.*\\.png|maskable-icon-.*\\.png|upwrite-og\\.png|UPWRITE.*\\.png).*)",
       "destination": "/index.html"
     }
   ]

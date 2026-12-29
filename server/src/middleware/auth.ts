@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { AppError } from "../utils/AppError";
-import { verifyAccessToken } from "../utils/tokens";
+import { verifyAccessToken, verifyEmailVerificationToken } from "../utils/tokens";
 import { UserRole } from "../models/User";
 
 export const requireAuth = (req: Request, _res: Response, next: NextFunction) => {
@@ -17,7 +17,8 @@ export const requireAuth = (req: Request, _res: Response, next: NextFunction) =>
     req.user = {
       id: payload.sub,
       role: payload.role,
-      emailVerified: payload.emailVerified
+      emailVerified: payload.emailVerified,
+      sessionId: payload.sessionId
     };
 
     next();
@@ -46,6 +47,37 @@ export const optionalAuth = (req: Request, _res: Response, next: NextFunction) =
     return next();
   } catch {
     return next();
+  }
+};
+
+export const requireAuthOrVerificationSession = (req: Request, _res: Response, next: NextFunction) => {
+  const header = req.headers.authorization;
+
+  if (!header?.startsWith("Bearer ")) {
+    throw new AppError("Authentication required", 401);
+  }
+
+  const token = header.split(" ")[1];
+  try {
+    const payload = verifyAccessToken(token);
+    req.user = {
+      id: payload.sub,
+      role: payload.role,
+      emailVerified: payload.emailVerified
+    };
+    return next();
+  } catch {
+    try {
+      const verificationPayload = verifyEmailVerificationToken(token);
+      req.user = {
+        id: verificationPayload.sub,
+        role: UserRole.USER,
+        emailVerified: false
+      };
+      return next();
+    } catch {
+      throw new AppError("Invalid or expired verification session", 401);
+    }
   }
 };
 

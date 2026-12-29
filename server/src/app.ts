@@ -1,16 +1,25 @@
 import express from "express";
 import { env } from "./config/env";
 import apiRoutes from "./routes";
+import webhookRoutes from "./routes/webhook.routes";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler";
 import { applySecurityMiddleware } from "./middleware/security";
 import { sendSuccess } from "./utils/apiResponse";
 import { asyncHandler } from "./utils/asyncHandler";
+import { getEmailLogoPngBuffer } from "./config/emailLogo";
 import { sharePreviewService } from "./services/sharePreview.service";
 
 export const createApp = () => {
   const app = express();
 
   applySecurityMiddleware(app);
+
+  // Mount Resend webhooks with raw JSON body BEFORE global express.json() so Svix signature verification sees exact bytes.
+  app.use(
+    `/api/${env.API_VERSION}/webhooks`,
+    express.raw({ type: "application/json", limit: "256kb" }),
+    webhookRoutes
+  );
 
   app.use(express.json({ limit: "1mb" }));
   app.use(express.urlencoded({ extended: true, limit: "1mb" }));
@@ -80,6 +89,15 @@ export const createApp = () => {
     res.setHeader("Content-Type", "image/png");
     res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
     res.setHeader("Cache-Control", "public, max-age=3600, s-maxage=86400");
+    return res.send(png);
+  });
+
+  app.get("/share/upwrite-logo.png", (_req, res) => {
+    const png = getEmailLogoPngBuffer();
+    if (!png) return res.status(404).end();
+    res.setHeader("Content-Type", "image/png");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.setHeader("Cache-Control", "public, max-age=86400, s-maxage=604800");
     return res.send(png);
   });
 

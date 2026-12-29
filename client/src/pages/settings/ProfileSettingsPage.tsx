@@ -30,6 +30,7 @@ import {
   SettingsToggle
 } from "../../components/settings/SettingsPrimitives";
 import { UploadDropzone } from "../../components/common/UploadDropzone";
+import { EmailVerificationOtpForm } from "../../components/auth/EmailVerificationOtpForm";
 import { Avatar } from "../../components/ui/Avatar";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
@@ -97,7 +98,10 @@ const SECURITY_EVENT_LABELS: Record<string, string> = {
   session_revoked: "Device session signed out",
   account_deletion_requested: "Account deletion requested",
   data_export_requested: "Data export requested",
-  verification_email_sent: "Verification email sent"
+  verification_email_sent: "Verification email sent",
+  email_verified: "Email address verified",
+  password_reset_requested: "Password reset requested",
+  recovery_email_updated: "Recovery email updated"
 };
 
 const isSettingsTabId = (value: string | null | undefined): value is SettingsTabId =>
@@ -286,6 +290,8 @@ export default function ProfileSettingsPage() {
   const [passwordConfirm, setPasswordConfirm] = useState("");
   const [recoveryEmail, setRecoveryEmail] = useState("");
   const [deleteForm, setDeleteForm] = useState({ password: "", confirmation: "" });
+  const [showEmailVerifyOtp, setShowEmailVerifyOtp] = useState(false);
+  const [settingsResendCooldown, setSettingsResendCooldown] = useState(0);
   const [confirmModal, setConfirmModal] = useState<PendingConfirmAction>(null);
   const [optimisticAppearance, setOptimisticAppearance] = useState<Partial<AppearanceSettings> | null>(null);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
@@ -797,22 +803,50 @@ export default function ProfileSettingsPage() {
                         Verified
                       </span>
                     ) : (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        loading={resendState.isLoading}
-                        onClick={() =>
-                          resendVerification()
-                            .unwrap()
-                            .then(() => dispatch(pushToast({ title: "Verification email queued", tone: "success" })))
-                            .catch((error) => toastError(error, "Could not resend verification"))
-                        }
-                      >
-                        Resend verification
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => setShowEmailVerifyOtp((prev) => !prev)}
+                        >
+                          {showEmailVerifyOtp ? "Hide code input" : "Enter code"}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          loading={resendState.isLoading}
+                          onClick={() =>
+                            resendVerification()
+                              .unwrap()
+                              .then((res) => {
+                                setSettingsResendCooldown(res.cooldownSeconds || 60);
+                                setShowEmailVerifyOtp(true);
+                                dispatch(pushToast({ title: "Verification code sent", tone: "success" }));
+                              })
+                              .catch((error) => toastError(error, "Could not send verification code"))
+                          }
+                        >
+                          Resend code
+                        </Button>
+                      </div>
                     )}
                   </SettingsRow>
+                  {!effectiveUser.emailVerified && showEmailVerifyOtp ? (
+                    <div className="border-t border-subtle py-4">
+                      <div className="rounded-xl border border-subtle bg-surface-subtle p-4">
+                        <EmailVerificationOtpForm
+                          compact
+                          email={effectiveUser.email}
+                          initialCooldownSeconds={settingsResendCooldown}
+                          onVerified={(verifiedUser) => {
+                            saveUser(verifiedUser);
+                            setShowEmailVerifyOtp(false);
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
                   <SettingsRow title="Username" description={`@${effectiveUser.username}`}>
                     <span className="rounded-md border border-subtle bg-surface-subtle px-2.5 py-1 font-mono text-xs text-content-secondary">
                       @{effectiveUser.username}

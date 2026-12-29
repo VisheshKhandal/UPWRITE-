@@ -1,0 +1,24 @@
+{
+  "name": "upwrite-launch-film",
+  "private": true,
+  "scripts": {
+    "render": "node render.cjs film",
+    "shorts": "node render.cjs cut && node render.cjs bumper",
+    "proof": "node render.cjs proof",
+    "check": "node review.cjs",
+    "v3": "node v3/render.cjs && node v3/library.cjs",
+    "v3:proof": "node v3/film.cjs",
+    "v3:check": "node v3/check.cjs && node v3/playback.cjs"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
+    "@fontsource/inter": "6.0.0",
+    "lucide-react": "0.468.0",
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
+  },
+  "optionalDependencies": {
+    "@ffmpeg-installer/win32-x64": "4.1.0",
+    "@ffprobe-installer/win32-x64": "5.1.0"
+  }
+}

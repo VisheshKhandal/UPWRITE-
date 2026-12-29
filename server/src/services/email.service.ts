@@ -1,211 +1,521 @@
-import { emailConfig } from "../config/email";
-import { env } from "../config/env";
-import { ContactSubmissionType, type ContactSubmission } from "../models/ContactSubmission";
+import crypto from "node:crypto";
+import type { CreateEmailOptions, CreateEmailRequestOptions, CreateEmailResponse, Resend } from "resend";
+import { emailConfig, getResendClient } from "../config/email";
+import {
+  EMAIL_LOGO_CID,
+  EMAIL_LOGO_CID_SRC,
+  EMAIL_LOGO_FILENAME,
+  getEmailLogoPngBuffer
+} from "../config/emailLogo";
 import { AppError } from "../utils/AppError";
+import {
+  buildContactAdminNotificationEmail,
+  buildContactConfirmationEmail,
+  buildEmailLoginOtpEmail,
+  buildPasswordChangedEmail,
+  buildPasswordResetEmail,
+  buildSecurityNotificationEmail,
+  buildVerificationOtpEmail,
+  buildWelcomeEmail,
+  type SubmissionDocument
+} from "./emailTemplates";
 
-interface EmailInput {
+export type EmailCategory =
+  | "email_verification"
+  | "email_login"
+  | "welcome"
+  | "password_reset"
+  | "password_changed"
+  | "security_alert"
+  | "contact_confirmation"
+  | "contact_admin"
+  | "dev_test";
+
+export interface SendEmailInput {
   to: string;
   subject: string;
   html: string;
+  text: string;
+  category: EmailCategory;
+  idempotencyKey?: string;
   replyTo?: string;
+  entityRefId?: string;
+  tags?: Array<{ name: string; value: string }>;
 }
 
-interface EmailResult {
-  id?: string;
+export interface SendEmailResult {
+  id: string;
+  accepted: true;
+  attempts: number;
+  category: EmailCategory;
 }
 
-type SubmissionDocument = ContactSubmission & { _id: unknown; createdAt?: Date; updatedAt?: Date };
+export interface EmailClientLike {
+  emails: {
+    send(payload: CreateEmailOptions, options?: CreateEmailRequestOptions): Promise<CreateEmailResponse>;
+  };
+}
 
-const escapeHtml = (value: unknown) =>
-  String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
+export interface EmailServiceOptions {
+  getClient?: () => EmailClientLike | null;
+  from?: string;
+  appUrl?: string;
+  timeoutMs?: number;
+  maxRetries?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
 
-const labelByType: Record<ContactSubmissionType, string> = {
-  [ContactSubmissionType.BUG_REPORT]: "Bug Report",
-  [ContactSubmissionType.FEATURE_REQUEST]: "Feature Request",
-  [ContactSubmissionType.GENERAL_FEEDBACK]: "General Feedback",
-  [ContactSubmissionType.CREATOR_CONTACT]: "Contact Creator"
+const TRANSIENT_ERROR_NAMES = new Set([
+  "rate_limit_exceeded",
+  "internal_server_error",
+  "service_unavailable",
+  "application_error",
+  "concurrent_idempotent_requests"
+]);
+
+const NON_RETRYABLE_ERROR_NAMES = new Set([
+  "missing_api_key",
+  "invalid_api_key",
+  "restricted_api_key",
+  "suspended_api_key",
+  "validation_error",
+  "invalid_from_address",
+  "invalid_parameter",
+  "missing_required_field",
+  "missing_required_parameter",
+  "invalid_idempotency_key",
+  "invalid_idempotent_request",
+  "daily_quota_exceeded",
+  "monthly_quota_exceeded",
+  "email_above_quota"
+]);
+
+const EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const maskEmail = (email: string): string => {
+  const [local, domain] = email.split("@");
+  if (!local || !domain) return "***";
+  const prefix = local.slice(0, Math.min(2, local.length));
+  return `${prefix}***@${domain}`;
 };
 
-const userSubjectByType: Record<ContactSubmissionType, string> = {
-  [ContactSubmissionType.BUG_REPORT]: "We received your Upwrite bug report",
-  [ContactSubmissionType.FEATURE_REQUEST]: "Thanks for suggesting an Upwrite feature",
-  [ContactSubmissionType.GENERAL_FEEDBACK]: "Thanks for sharing feedback with Upwrite",
-  [ContactSubmissionType.CREATOR_CONTACT]: "Your message to Upwrite was received"
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+const sanitizeTagValue = (value: string) =>
+  value
+    .replace(/[^A-Za-z0-9_-]/g, "_")
+    .slice(0, 256) || "upwrite";
+
+const isTransientResendError = (name?: string, statusCode?: number | null): boolean => {
+  if (name && NON_RETRYABLE_ERROR_NAMES.has(name)) return false;
+  if (name && TRANSIENT_ERROR_NAMES.has(name)) return true;
+  if (statusCode === 429) return true;
+  if (typeof statusCode === "number" && statusCode >= 500) return true;
+  return false;
 };
 
-const introByType: Record<ContactSubmissionType, string> = {
-  [ContactSubmissionType.BUG_REPORT]: "Thanks for reporting this issue. Every clear report helps make Upwrite more reliable for everyone.",
-  [ContactSubmissionType.FEATURE_REQUEST]: "Thanks for sharing the problem you want Upwrite to solve better. Product feedback is most useful when it starts from a real user need.",
-  [ContactSubmissionType.GENERAL_FEEDBACK]: "Thanks for taking the time to share your experience. Thoughtful feedback helps shape Upwrite with more care.",
-  [ContactSubmissionType.CREATOR_CONTACT]: "Thanks for reaching out. Your message has been received and can be reviewed from Upwrite's support records."
-};
-
-const baseLayout = (title: string, preheader: string, body: string) => `
-<!doctype html>
-<html>
-  <head>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
-    <title>${escapeHtml(title)}</title>
-  </head>
-  <body style="margin:0;background:#f7f7f5;color:#181817;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
-    <span style="display:none!important;visibility:hidden;opacity:0;color:transparent;height:0;width:0;overflow:hidden;">${escapeHtml(preheader)}</span>
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f7f7f5;padding:32px 16px;">
-      <tr>
-        <td align="center">
-          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px;background:#ffffff;border:1px solid #e7e5df;border-radius:18px;overflow:hidden;">
-            <tr>
-              <td style="padding:28px 28px 18px;border-bottom:1px solid #e7e5df;">
-                <p style="margin:0 0 10px;font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:#348a6d;font-weight:700;">Upwrite</p>
-                <h1 style="margin:0;font-size:28px;line-height:1.2;color:#181817;">${escapeHtml(title)}</h1>
-              </td>
-            </tr>
-            <tr>
-              <td style="padding:28px;">${body}</td>
-            </tr>
-            <tr>
-              <td style="padding:18px 28px;border-top:1px solid #e7e5df;color:#6f6f68;font-size:13px;line-height:1.7;">
-                Upwrite is a learning-in-public platform for reading deeply, practicing knowledge, and building a public knowledge identity.
-              </td>
-            </tr>
-          </table>
-        </td>
-      </tr>
-    </table>
-  </body>
-</html>`;
-
-const summaryRows = (items: Array<[string, unknown]>) =>
-  items
-    .filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== "")
-    .map(
-      ([label, value]) => `
-        <tr>
-          <td style="padding:10px 0;color:#6f6f68;font-size:13px;width:150px;vertical-align:top;">${escapeHtml(label)}</td>
-          <td style="padding:10px 0;color:#181817;font-size:14px;line-height:1.6;vertical-align:top;">${escapeHtml(value)}</td>
-        </tr>`
-    )
-    .join("");
-
-const userConfirmationHtml = (submission: SubmissionDocument) => {
-  const name = submission.name?.trim() || "there";
-  const label = labelByType[submission.type as ContactSubmissionType];
-  return baseLayout(
-    userSubjectByType[submission.type as ContactSubmissionType],
-    introByType[submission.type as ContactSubmissionType],
-    `
-      <p style="margin:0 0 18px;font-size:16px;line-height:1.7;">Hi ${escapeHtml(name)},</p>
-      <p style="margin:0 0 22px;font-size:15px;line-height:1.8;color:#3f3f3a;">${escapeHtml(introByType[submission.type as ContactSubmissionType])}</p>
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-top:1px solid #eeeae4;border-bottom:1px solid #eeeae4;margin:20px 0;">
-        ${summaryRows([
-          ["Type", label],
-          ["Title", submission.title],
-          ["Priority", submission.priority],
-          ["Status", submission.status],
-          ["Reference ID", String(submission._id)]
-        ])}
-      </table>
-      <p style="margin:22px 0 0;font-size:14px;line-height:1.8;color:#6f6f68;">You do not need to resend this. The submission is safely stored and can be reviewed by the Upwrite team.</p>
-    `
+const isTransientThrownError = (error: unknown): boolean => {
+  if (!(error instanceof Error)) return true;
+  if (error.name === "AbortError") return true;
+  const msg = error.message.toLowerCase();
+  return (
+    msg.includes("timeout") ||
+    msg.includes("aborted") ||
+    msg.includes("network") ||
+    msg.includes("econnreset") ||
+    msg.includes("etimedout") ||
+    msg.includes("enotfound") ||
+    msg.includes("fetch failed")
   );
 };
 
-const adminNotificationHtml = (submission: SubmissionDocument) => {
-  const metadata = submission.metadata ?? {};
-  return baseLayout(
-    `New ${labelByType[submission.type as ContactSubmissionType]} in Upwrite`,
-    "A new Contact & Feedback submission has arrived.",
-    `
-      <p style="margin:0 0 18px;font-size:15px;line-height:1.8;color:#3f3f3a;">A new submission was saved in MongoDB. The database record is the source of truth.</p>
-      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-top:1px solid #eeeae4;border-bottom:1px solid #eeeae4;margin:20px 0;">
-        ${summaryRows([
-          ["Database ID", String(submission._id)],
-          ["Type", labelByType[submission.type as ContactSubmissionType]],
-          ["Status", submission.status],
-          ["Priority", submission.priority],
-          ["Name", submission.name],
-          ["Email", submission.email],
-          ["Title", submission.title],
-          ["Message", submission.message],
-          ["Expected behavior", submission.expectedBehavior],
-          ["Actual behavior", submission.actualBehavior],
-          ["Expected benefit", submission.expectedBenefit],
-          ["Rating", submission.satisfactionRating],
-          ["Screenshot", submission.screenshot?.secureUrl ?? submission.screenshot?.url],
-          ["Current route", metadata.currentRoute],
-          ["Current URL", metadata.currentUrl],
-          ["Browser", metadata.browser],
-          ["Operating system", metadata.operatingSystem],
-          ["Theme", metadata.theme],
-          ["Viewport", metadata.viewport],
-          ["User agent", metadata.userAgent],
-          ["IP address", metadata.ipAddress],
-          ["Submitted at", metadata.submittedAt?.toISOString?.() ?? metadata.submittedAt],
-          ["Created at", submission.createdAt?.toISOString?.()]
-        ])}
-      </table>
-    `
+const mapProviderError = (name: string | undefined, statusCode: number | null | undefined, isTransient: boolean) => {
+  if (name === "missing_api_key" || name === "invalid_api_key" || name === "restricted_api_key" || name === "suspended_api_key") {
+    return new AppError("Email delivery service is misconfigured", 503);
+  }
+  if (name === "daily_quota_exceeded" || name === "monthly_quota_exceeded" || name === "email_above_quota") {
+    return new AppError("Email sending quota reached. Please try again later.", 503);
+  }
+  if (name === "rate_limit_exceeded" || statusCode === 429) {
+    return new AppError("Email service is temporarily busy. Please try again shortly.", 429);
+  }
+  if (name === "validation_error" || name === "invalid_parameter" || name === "invalid_from_address") {
+    return new AppError("Email address could not be processed", 400);
+  }
+  return new AppError(
+    isTransient ? "Email provider temporarily unavailable" : "Email could not be queued for delivery",
+    502
   );
 };
 
-const sendEmail = async (input: EmailInput): Promise<EmailResult> => {
-  if (!env.RESEND_API_KEY) throw new AppError("RESEND_API_KEY is not configured", 500);
+export const createEmailService = (options: EmailServiceOptions = {}) => {
+  const resolveClient = options.getClient ?? (() => getResendClient() as Resend | null);
+  const timeoutMs = options.timeoutMs ?? emailConfig.timeoutMs;
+  const maxRetries = options.maxRetries ?? emailConfig.maxRetries;
+  const sleep = options.sleep ?? defaultSleep;
 
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${env.RESEND_API_KEY}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      from: emailConfig.from,
-      to: input.to,
+  const sendEmail = async (input: SendEmailInput): Promise<SendEmailResult> => {
+    const recipient = input.to.trim().toLowerCase();
+    if (!EMAIL_FORMAT_REGEX.test(recipient)) {
+      throw new AppError("Invalid recipient email address", 400);
+    }
+
+    const client = resolveClient();
+    if (!client) {
+      console.error("[email] Resend client unavailable: missing SENDING_EMAIL_RESEND_API_KEY", {
+        category: input.category,
+        recipient: maskEmail(recipient)
+      });
+      throw new AppError("Email delivery is not configured", 503);
+    }
+
+    const from = options.from ?? emailConfig.from;
+    const idempotencyKey =
+      input.idempotencyKey?.slice(0, 256) ??
+      `${input.category}:${crypto.createHash("sha256").update(`${recipient}:${input.subject}:${Date.now()}`).digest("hex").slice(0, 24)}`;
+
+    const headers: Record<string, string> = {};
+    if (input.entityRefId) {
+      headers["X-Entity-Ref-ID"] = input.entityRefId;
+    }
+
+    const usesInlineLogo = input.html.includes(EMAIL_LOGO_CID_SRC);
+    const inlineLogoBuffer = usesInlineLogo ? getEmailLogoPngBuffer() : null;
+
+    const payload: CreateEmailOptions = {
+      from,
+      to: [recipient],
       subject: input.subject,
       html: input.html,
-      reply_to: input.replyTo ?? emailConfig.replyToEmail
-    })
-  });
+      text: input.text,
+      ...(inlineLogoBuffer
+        ? {
+            attachments: [
+              {
+                filename: EMAIL_LOGO_FILENAME,
+                content: inlineLogoBuffer,
+                contentType: "image/png",
+                contentId: EMAIL_LOGO_CID
+              }
+            ]
+          }
+        : {}),
+      ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+      ...(Object.keys(headers).length ? { headers } : {}),
+      tags: [
+        { name: "category", value: sanitizeTagValue(input.category) },
+        ...(input.tags ?? []).map((t) => ({ name: sanitizeTagValue(t.name), value: sanitizeTagValue(t.value) }))
+      ]
+    };
 
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    console.error("[email] Resend request failed", {
-      status: response.status,
-      to: input.to,
-      from: emailConfig.from,
-      replyTo: input.replyTo ?? emailConfig.replyToEmail,
-      payload
-    });
-    const message = typeof payload?.message === "string" ? payload.message : "Resend email request failed";
-    throw new AppError(message, response.status >= 500 ? 502 : 400);
-  }
+    const totalAttempts = Math.max(1, maxRetries + 1);
+    let lastError: AppError | null = null;
 
-  return { id: typeof payload?.id === "string" ? payload.id : undefined };
+    for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      try {
+        const timeoutPromise = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            const timeoutError = new Error(`Email request timed out after ${timeoutMs}ms`);
+            timeoutError.name = "AbortError";
+            reject(timeoutError);
+          }, timeoutMs);
+        });
+
+        const result = await Promise.race([
+          client.emails.send(payload, {
+            idempotencyKey,
+            signal: controller.signal
+          }),
+          timeoutPromise
+        ]);
+
+        if (timer) clearTimeout(timer);
+
+        if (result.error) {
+          const transient = isTransientResendError(result.error.name, result.error.statusCode);
+          const sanitizedMessage =
+            typeof result.error.message === "string"
+              ? result.error.message.replace(/re_[A-Za-z0-9_]+/g, "re_***").slice(0, 240)
+              : undefined;
+          console.error("[email] Resend API returned error", {
+            category: input.category,
+            recipient: maskEmail(recipient),
+            attempt,
+            totalAttempts,
+            errorName: result.error.name,
+            statusCode: result.error.statusCode,
+            providerMessage: sanitizedMessage,
+            transient
+          });
+          lastError = mapProviderError(result.error.name, result.error.statusCode, transient);
+          if (transient && attempt < totalAttempts) {
+            const backoffMs = Math.min(2000, 250 * 2 ** (attempt - 1)) + Math.floor(Math.random() * 100);
+            await sleep(backoffMs);
+            continue;
+          }
+          throw lastError;
+        }
+
+        if (!result.data?.id) {
+          console.error("[email] Resend returned empty email ID", {
+            category: input.category,
+            recipient: maskEmail(recipient),
+            attempt
+          });
+          throw new AppError("Email provider returned an unexpected response", 502);
+        }
+
+        console.info("[email] Accepted by Resend", {
+          category: input.category,
+          emailId: result.data.id,
+          recipient: maskEmail(recipient),
+          attempts: attempt,
+          idempotencyKey
+        });
+
+        return {
+          id: result.data.id,
+          accepted: true,
+          attempts: attempt,
+          category: input.category
+        };
+      } catch (error) {
+        if (timer) clearTimeout(timer);
+        if (error instanceof AppError) {
+          throw error;
+        }
+
+        const transient = isTransientThrownError(error);
+        const errorName = error instanceof Error ? error.name : "UnknownError";
+        console.error("[email] Resend request threw exception", {
+          category: input.category,
+          recipient: maskEmail(recipient),
+          attempt,
+          totalAttempts,
+          errorName,
+          transient
+        });
+
+        lastError = new AppError(
+          transient ? "Email provider request timed out or failed" : "Email delivery failed",
+          502
+        );
+
+        if (transient && attempt < totalAttempts) {
+          const backoffMs = Math.min(2000, 250 * 2 ** (attempt - 1)) + Math.floor(Math.random() * 100);
+          await sleep(backoffMs);
+          continue;
+        }
+
+        throw lastError;
+      }
+    }
+
+    throw lastError ?? new AppError("Email delivery failed", 502);
+  };
+
+  const appUrl = options.appUrl ?? emailConfig.appUrl;
+
+  return {
+    sendEmail,
+
+    async sendVerificationOtp(params: {
+      to: string;
+      name?: string;
+      otp: string;
+      expiresMinutes: number;
+      tokenId: string;
+    }) {
+      const rendered = buildVerificationOtpEmail({
+        name: params.name,
+        otp: params.otp,
+        expiresMinutes: params.expiresMinutes
+      });
+
+      return sendEmail({
+        to: params.to,
+        ...rendered,
+        category: "email_verification",
+        idempotencyKey: `verify-otp:${params.tokenId}`,
+        entityRefId: `verify-${params.tokenId}`
+      });
+    },
+
+    async sendEmailLoginOtp(params: {
+      to: string;
+      name?: string;
+      otp: string;
+      expiresMinutes: number;
+      tokenId: string;
+      requestedAt: Date;
+      device?: string;
+      browser?: string;
+      os?: string;
+    }) {
+      const rendered = buildEmailLoginOtpEmail({
+        name: params.name,
+        otp: params.otp,
+        expiresMinutes: params.expiresMinutes,
+        requestedAt: params.requestedAt,
+        device: params.device,
+        browser: params.browser,
+        os: params.os
+      });
+
+      return sendEmail({
+        to: params.to,
+        ...rendered,
+        category: "email_login",
+        idempotencyKey: `email-login:${params.tokenId}`,
+        entityRefId: `login-${params.tokenId}`
+      });
+    },
+
+    async sendWelcomeEmail(params: { to: string; userId: string; name?: string; username?: string }) {
+      const rendered = buildWelcomeEmail({
+        name: params.name,
+        username: params.username,
+        appUrl
+      });
+
+      return sendEmail({
+        to: params.to,
+        ...rendered,
+        category: "welcome",
+        idempotencyKey: `welcome:${params.userId}`,
+        entityRefId: `welcome-${params.userId}`
+      });
+    },
+
+    async sendPasswordResetEmail(params: {
+      to: string;
+      name?: string;
+      resetUrl: string;
+      expiresMinutes: number;
+      tokenId: string;
+    }) {
+      const rendered = buildPasswordResetEmail({
+        name: params.name,
+        resetUrl: params.resetUrl,
+        expiresMinutes: params.expiresMinutes,
+        appUrl
+      });
+
+      return sendEmail({
+        to: params.to,
+        ...rendered,
+        category: "password_reset",
+        idempotencyKey: `pwd-reset:${params.tokenId}`,
+        entityRefId: `reset-${params.tokenId}`
+      });
+    },
+
+    async sendPasswordChangedEmail(params: {
+      to: string;
+      userId: string;
+      name?: string;
+      changedAt: Date;
+      device?: string;
+      browser?: string;
+      os?: string;
+      ipAddress?: string;
+      eventId?: string;
+    }) {
+      const rendered = buildPasswordChangedEmail({
+        name: params.name,
+        changedAt: params.changedAt,
+        device: params.device,
+        browser: params.browser,
+        os: params.os,
+        ipAddress: params.ipAddress,
+        appUrl
+      });
+
+      const keySuffix = params.eventId ?? String(params.changedAt.getTime());
+      return sendEmail({
+        to: params.to,
+        ...rendered,
+        category: "password_changed",
+        idempotencyKey: `pwd-changed:${params.userId}:${keySuffix}`,
+        entityRefId: `pwd-changed-${keySuffix}`
+      });
+    },
+
+    async sendSecurityNotificationEmail(params: {
+      to: string;
+      userId: string;
+      eventId: string;
+      name?: string;
+      subject: string;
+      heading: string;
+      summary: string;
+      occurredAt: Date;
+      device?: string;
+      browser?: string;
+      os?: string;
+      ipAddress?: string;
+      details?: Array<[string, unknown]>;
+      actionLabel?: string;
+      actionPath?: string;
+      tone?: "info" | "warning";
+    }) {
+      const rendered = buildSecurityNotificationEmail({
+        name: params.name,
+        subject: params.subject,
+        heading: params.heading,
+        summary: params.summary,
+        occurredAt: params.occurredAt,
+        device: params.device,
+        browser: params.browser,
+        os: params.os,
+        ipAddress: params.ipAddress,
+        details: params.details,
+        actionLabel: params.actionLabel,
+        actionPath: params.actionPath,
+        tone: params.tone,
+        appUrl
+      });
+
+      return sendEmail({
+        to: params.to,
+        ...rendered,
+        category: "security_alert",
+        idempotencyKey: `sec-alert:${params.userId}:${params.eventId}`,
+        entityRefId: `sec-${params.eventId}`
+      });
+    },
+
+    async sendContactConfirmation(submission: SubmissionDocument) {
+      if (!submission.email) throw new AppError("Submission email is missing", 500);
+      const rendered = buildContactConfirmationEmail(submission);
+      return sendEmail({
+        to: submission.email,
+        ...rendered,
+        category: "contact_confirmation",
+        idempotencyKey: `contact-confirm:${String(submission._id)}`,
+        replyTo: emailConfig.replyToEmail
+      });
+    },
+
+    async sendContactAdminNotification(submission: SubmissionDocument) {
+      if (!submission.email) throw new AppError("Submission email is missing", 500);
+      if (!emailConfig.adminEmail) {
+        throw new AppError("ADMIN_EMAIL is not configured", 503);
+      }
+      const rendered = buildContactAdminNotificationEmail(submission);
+      return sendEmail({
+        to: emailConfig.adminEmail,
+        ...rendered,
+        category: "contact_admin",
+        idempotencyKey: `contact-admin:${String(submission._id)}`,
+        replyTo: emailConfig.replyToEmail
+      });
+    }
+  };
 };
 
-export const emailService = {
-  async sendContactConfirmation(submission: SubmissionDocument) {
-    if (!submission.email) throw new AppError("Submission email is missing", 500);
-    return sendEmail({
-      to: submission.email,
-      subject: userSubjectByType[submission.type as ContactSubmissionType],
-      html: userConfirmationHtml(submission),
-      replyTo: emailConfig.replyToEmail
-    });
-  },
-
-  async sendContactAdminNotification(submission: SubmissionDocument) {
-    if (!submission.email) throw new AppError("Submission email is missing", 500);
-    const label = labelByType[submission.type as ContactSubmissionType];
-    return sendEmail({
-      to: emailConfig.adminEmail,
-      subject: `New Upwrite ${label}: ${submission.title || String(submission._id)}`,
-      html: adminNotificationHtml(submission),
-      replyTo: emailConfig.replyToEmail
-    });
-  }
-};
+export const emailService = createEmailService();

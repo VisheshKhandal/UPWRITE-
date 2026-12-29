@@ -9,6 +9,7 @@ import {
   PenLine,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   Sun,
   UserRound,
@@ -39,6 +40,7 @@ import { useInstallAction } from "../../pwa/InstallApp";
 import { Avatar } from "../ui/Avatar";
 import { cn } from "../../utils/cn";
 import { clearUserScopedStorage } from "../../utils/userLocalData";
+import { canAccessStudio } from "../../features/admin/adminApi";
 
 interface UtilityIconButtonProps {
   label: string;
@@ -210,6 +212,7 @@ export const TopBar = () => {
   const [desktopSearchCloseSignal, setDesktopSearchCloseSignal] = useState(0);
   const theme = useAppSelector((state) => state.ui.theme);
   const user = useAppSelector((state) => state.auth.user);
+  const showAdminStudio = useAppSelector((state) => canAccessStudio(state.auth));
   const token = useAppSelector((state) => state.auth.accessToken);
   const [logoutUser, logoutState] = useLogoutUserMutation();
   const reducedMotion = useReducedMotionPreference();
@@ -331,6 +334,9 @@ export const TopBar = () => {
       { label: "Profile", icon: UserRound, action: () => go(`/profile/${user.username}`), tour: "profile" },
       { label: "Studio", icon: LayoutGrid, action: () => go("/studio"), tour: "studio" }
     ];
+    if (showAdminStudio) {
+      primaryGroup.push({ label: "Upwrite Studio", icon: ShieldCheck, action: () => go("/admin") });
+    }
     if (mobile) {
       primaryGroup.push({
         label: "Settings",
